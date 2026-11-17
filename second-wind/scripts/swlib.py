@@ -230,6 +230,166 @@ def identity_drift(role, cfg=None, now=None):
         ", ".join(expected for _, _, expected in changes))
 
 
+# ---------------------------------------------------------------- plan changes
+
+# Low to high, per vendor's own names. A plan not listed is neither above nor
+# below another, and the change is then only called a change.
+PLAN_LADDER = ("free", "hobby", "go", "plus", "pro lite", "pro", "pro+",
+               "max", "max 5x", "max 20x", "ultra")
+PLAN_NEWS_SECONDS = 7 * 86400
+PLAN_CHANGES_KEPT = 20
+
+
+def plans_path():
+    return os.path.join(sw_home(), "plans.json")
+
+
+def load_plans():
+    """What each reader last said the plan was, and the changes seen."""
+    try:
+        with open(plans_path()) as handle:
+            data = json.load(handle)
+    except Exception:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    seen = data.get("seen") if isinstance(data.get("seen"), dict) else {}
+    changes = data.get("changes") if isinstance(data.get("changes"), list) else []
+    return {"seen": seen, "changes": [c for c in changes if isinstance(c, dict)]}
+
+
+def plan_direction(was, now):
+    try:
+        before, after = PLAN_LADDER.index(was.lower()), PLAN_LADDER.index(now.lower())
+    except ValueError:
+        return "change"
+    return "upgrade" if after > before else "downgrade" if after < before else "change"
+
+
+def _shared_codex_home(role, cfg):
+    """Whether this role signs in through the folder the desktop app owns."""
+    home = codex_home(role, cfg) or os.path.join(HOME, ".codex")
+    return os.path.realpath(expand(home)) == os.path.realpath(os.path.join(HOME, ".codex"))
+
+
+def settle_plans(cfg=None, now=None, announce=True):
+    """Accept a plan that changed under the same sign-in, and return what
+    changed: a list of {role, label, was, now, direction, at}.
+
+    A subscription that is upgraded, downgraded or lapses changes what the
+    client reports and nothing else. Treated as a changed sign-in, it refused
+    every job to that account until somebody ran --repin, for a change they
+    had made themselves. So the pin follows the plan, and says so.
+
+    Three cases are still left to identity_drift, because each is a different
+    sign-in and not a different plan: another address; the Codex folder the
+    desktop app shares, where a workspace switch inside one login changes the
+    plan with nobody signing in; and a plan that another Codex role of the
+    same address is pinned to, which is that role's workspace signed in twice.
+
+    Codex pins its plan, so the config is the earlier value. The other
+    clients' config holds setup's own word for the plan, so their earlier
+    value is the last one a reader saw, and the config is left alone. A
+    reader with no plan on its panel repeats the config's word, which is
+    therefore never news. Never raises: it runs inside the refresh and a hook.
+    """
+    try:
+        return _settle_plans(cfg, now, announce)
+    except Exception:
+        return []
+
+
+def _settle_plans(cfg, now, announce):
+    cfg = load_config() if cfg is None else cfg
+    now = time.time() if now is None else now
+    state = load_plans()
+    seen, found, repin = dict(state["seen"]), [], {}
+    for role in enabled_roles(cfg):
+        if freshness(role, now=now, cfg=cfg) not in ("fresh", "stale"):
+            continue
+        if status_kind(role) not in ("ok", "none"):
+            continue
+        profile, usage = cfg.get(role) or {}, load_usage(role)
+        observed, pinned = _known(usage.get("plan")), _known(profile.get("plan"))
+        if not observed:
+            continue
+        account, expected = _known(usage.get("account")), _known(profile.get("account"))
+        if account and expected and account.lower() != expected.lower():
+            continue
+        if role in CODEX_ROLES:
+            seen[role] = observed
+            if not pinned or pinned.lower() == observed.lower():
+                continue
+            if _shared_codex_home(role, cfg):
+                continue
+            twin = any(other != role and other in CODEX_ROLES
+                       and (_known((cfg.get(other) or {}).get("account")) or "").lower()
+                       == (expected or "").lower()
+                       and (_known((cfg.get(other) or {}).get("plan")) or "").lower()
+                       == observed.lower()
+                       for other in enabled_roles(cfg))
+            if twin:
+                continue
+            was = pinned
+            repin[role] = observed
+        else:
+            was = _known(seen.get(role))
+            if pinned and pinned.lower() == observed.lower() and was:
+                continue
+            seen[role] = observed
+            if not was or was.lower() == observed.lower():
+                continue
+        found.append({"role": role, "label": role_label(role, cfg), "was": was,
+                      "now": observed, "direction": plan_direction(was, observed),
+                      "at": int(now)})
+    if repin:
+        # The file as it is now, not as it was when this run began: setup or
+        # another refresh may have written it since.
+        current = load_config()
+        for role, plan in repin.items():
+            block = dict(current.get(role) or {})
+            block["plan"] = plan
+            current[role] = block
+            cfg[role] = dict(cfg.get(role) or {}, plan=plan)
+        backup_once(config_path())
+        write_json_atomic(config_path(), current)
+    if found or seen != state["seen"]:
+        write_json_atomic(plans_path(), {
+            "seen": seen, "changes": (state["changes"] + found)[-PLAN_CHANGES_KEPT:]})
+    if announce:
+        for change in found:
+            notify("Second Wind", "%s: %s." % (change["label"], plan_change_words(change)),
+                   "plan-%s" % change["role"])
+    return found
+
+
+def plan_change_words(change):
+    kind = "" if change.get("direction") == "change" else ", %s %s" % (
+        "an" if change["direction"] == "upgrade" else "a", change["direction"])
+    return "plan changed %s to %s%s" % (change["was"], change["now"], kind)
+
+
+def recent_plan_change(role, now=None):
+    """The latest change for a role while it is still news, or None."""
+    now = time.time() if now is None else now
+    for change in reversed(load_plans()["changes"]):
+        if change.get("role") == role and change.get("was") and change.get("now"):
+            try:
+                age = now - float(change.get("at") or 0)
+            except (TypeError, ValueError):
+                return None
+            return change if 0 <= age < PLAN_NEWS_SECONDS else None
+    return None
+
+
+def plan_change_note(role, now=None):
+    change = recent_plan_change(role, now=now)
+    if not change:
+        return None
+    when = time.strftime("%-d %b", time.localtime(change["at"]))
+    return "plan changed %s to %s, %s" % (change["was"], change["now"], when)
+
+
 # ---------------------------------------------------------------- routing
 
 # The model picker is the only list of destinations Claude Code puts in front of
@@ -1985,7 +2145,8 @@ def brief_card(cfg=None, now=None):
             continue
         five, week = number(usage.get("five_hour_pct")), number(usage.get("seven_day_pct"))
         notes = [reset_note(role, usage), status_phrase(status_kind(role)),
-                 identity_drift(role, cfg, now=now), model_week_note(usage)]
+                 identity_drift(role, cfg, now=now), plan_change_note(role, now=now),
+                 model_week_note(usage)]
         if _is_monthly_only(role, usage):
             # A Free workspace: one monthly window, which is not the 5-hour or
             # the weekly column, so it spans like the Cursor pools do.
@@ -2318,9 +2479,12 @@ def has_jq():
 
 
 def _main(argv):
-    """Two jobs, both for usage-refresh.sh: keep the runtime mirror current when
-    it is running from the skill folder, and record one field-notes event per
-    refresh run."""
+    """Three jobs, all for usage-refresh.sh: keep the runtime mirror current
+    when it is running from the skill folder, record one field-notes event per
+    refresh run, and settle a plan that changed under the same sign-in."""
+    if len(argv) == 2 and argv[1] == "--settle-plans":
+        settle_plans()
+        return 0
     if len(argv) == 2 and argv[1] == "--field-note-refresh":
         return 0 if field_note_refresh() or not field_notes_enabled() else 1
     if len(argv) == 3 and argv[1] == "--sync-runtime":
@@ -2332,7 +2496,7 @@ def _main(argv):
             return 1
         return 0
     sys.stderr.write("usage: swlib.py --sync-runtime <skill directory> | "
-                     "--field-note-refresh\n")
+                     "--field-note-refresh | --settle-plans\n")
     return 2
 
 

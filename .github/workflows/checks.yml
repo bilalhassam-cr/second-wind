@@ -6,6 +6,9 @@ jobs:
   # Python 3.9 is no longer offered for the current Ubuntu image.
   tests:
     runs-on: macos-latest
+    # The suite takes about three minutes. Without a limit, one run sat for
+    # over four days before it was cancelled by hand.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -19,6 +22,7 @@ jobs:
           for file in tests/test_*.py; do python3 -m unittest "$file" >/dev/null 2>&1 || { echo "$file fails alone"; exit 1; }; done
   lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: shellcheck

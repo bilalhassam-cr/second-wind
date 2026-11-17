@@ -82,31 +82,62 @@ def day(epoch):
     return time.strftime("%-d %b", time.localtime(epoch)) if epoch else "an unknown date"
 
 
-def login_fix(role, cfg):
-    """The command that signs this role in again, for its own profile."""
+LOGIN_ARGV = {"claude": ["claude", "auth", "login"], "codex": ["codex", "login"],
+              "grok": ["grok", "login"], "cursor": ["cursor-agent", "login"]}
+LOGOUT_ARGV = {"claude": ["claude", "auth", "logout"], "codex": ["codex", "logout"],
+               "grok": ["grok", "logout"], "cursor": ["cursor-agent", "logout"]}
+
+
+def login_command(role, cfg):
+    """How this role is signed in again: the client's own command, the
+    variable that points it at this role's folder, and who it should be."""
     profile = cfg.get(role) or {}
     account = swlib._known(profile.get("account"))
-    who = " as %s" % account if account and "@" in account else ""
+    env = {}
     if role in swlib.CLAUDE_ROLES:
+        client = "claude"
         # The primary is read through the reader profile when there is one,
         # so that is the profile whose sign-in the reader found gone.
         reader = cfg.get("reader") or {}
         through = reader.get("config_dir") if role == "primary" and reader.get("enabled") else None
         folder = swlib.expand(through or profile.get("config_dir") or "~/.claude")
-        default = os.path.realpath(folder) == os.path.realpath(os.path.join(swlib.HOME, ".claude"))
-        command = "claude auth login" if default else \
-            "CLAUDE_CONFIG_DIR=%s claude auth login" % swlib.tilde(folder)
-        return ("Run `%s`%s. The sign-in completes as whichever account your browser "
-                "already holds, so check the browser first." % (command, who))
-    if role in swlib.CODEX_ROLES:
+        if os.path.realpath(folder) != os.path.realpath(os.path.join(swlib.HOME, ".claude")):
+            env["CLAUDE_CONFIG_DIR"] = folder
+    elif role in swlib.CODEX_ROLES:
+        client = "codex"
         home = swlib.codex_home(role, cfg)
-        command = "CODEX_HOME=%s codex login" % swlib.tilde(home) if home else "codex login"
-        return "Run `%s`%s." % (command, who)
-    if role == "grok":
-        return "Run `grok` in a terminal and sign in%s." % who
-    if role == "cursor":
-        return "Run `cursor-agent` in a terminal and sign in%s." % who
-    return "Sign in to this account again."
+        if home:
+            env["CODEX_HOME"] = swlib.expand(home)
+    elif role in ("grok", "cursor"):
+        client = role
+    else:
+        return None
+
+    def shown(argv):
+        return " ".join(["%s=%s" % (key, swlib.tilde(value)) for key, value in env.items()] + argv)
+
+    return {"client": client, "argv": list(LOGIN_ARGV[client]), "env": env,
+            "account": account if account and "@" in account else None,
+            "by_hand": shown(LOGIN_ARGV[client]), "undo": shown(LOGOUT_ARGV[client])}
+
+
+def login_fix(role, cfg):
+    """What the person reads about a signed-out role. No command: the
+    sign-in is a button, and whoever shows it runs the command."""
+    step = login_command(role, cfg)
+    if not step:
+        return "Sign in to this account again."
+    who = " as %s" % step["account"] if step["account"] else ""
+    return ("Choose Sign in. It opens the sign-in page and checks the result; you approve it "
+            "in the browser%s. The page signs in whichever account the browser already holds, "
+            "so check the browser first." % who)
+
+
+def login_buttons(role, cfg):
+    """The button that goes with login_fix, and the command behind it."""
+    if not login_command(role, cfg):
+        return []
+    return [{"label": "Sign in", "command": "%s %s" % (script("login.py"), role)}]
 
 
 def said(message):
@@ -145,9 +176,20 @@ def role_findings(role, cfg, now):
     if drift:
         out.append({"level": FIX, "code": "sign-in-changed", "who": label,
                     "what": "%s." % (drift[0].upper() + drift[1:]),
-                    "fix": "Sign back in to the configured account, or accept the new one with "
-                           "`" + script("setup.py") + " --repin %s`. Until then jobs to "
-                           "it are refused." % role})
+                    "fix": "Choose Sign in again to go back to the configured account, or "
+                           "Keep the new one to accept it. Until then jobs to it are refused.",
+                    "buttons": [{"label": "Sign in again",
+                                 "command": "%s %s --switch" % (script("login.py"), role)},
+                                {"label": "Keep the new one",
+                                 "command": "%s %s --keep" % (script("login.py"), role)}]})
+    change = swlib.recent_plan_change(role, now=now)
+    if change and not drift:
+        out.append({"level": NOTE, "code": "plan-changed", "who": label,
+                    "what": "%s on %s. Second Wind now expects %s." % (
+                        (lambda words: words[0].upper() + words[1:])(swlib.plan_change_words(change)),
+                        day(change["at"]), change["now"]),
+                    "fix": "Nothing to do if you changed the plan. If you did not, the wrong "
+                           "account is signed in: ask for %s to be signed in again." % label})
     if not swlib.reading_enabled(role, cfg):
         return out
     message = swlib.status(role)
@@ -166,12 +208,12 @@ def role_findings(role, cfg, now):
         return out
     if kind == "login":
         out.append({"level": FIX, "code": "login", "who": label,
-                    "what": "Signed out%s." % lasting, "fix": login_fix(role, cfg)})
+                    "what": "Signed out%s." % lasting, "fix": login_fix(role, cfg),
+                    "buttons": login_buttons(role, cfg)})
     elif kind == "nologin":
-        command = re.search(r"Run:\s*(.+)$", message or "")
         out.append({"level": FIX, "code": "login", "who": label,
                     "what": "No terminal sign-in for the profile its usage is read through.",
-                    "fix": "Run `%s`." % command.group(1).strip() if command else login_fix(role, cfg)})
+                    "fix": login_fix(role, cfg), "buttons": login_buttons(role, cfg)})
     elif kind == "trust":
         out.append({"level": FIX, "code": "trust", "who": label,
                     "what": "The client asked whether to trust the readers' folder, and a reader "
@@ -186,7 +228,8 @@ def role_findings(role, cfg, now):
         level, code, fix = classify_failure(message)
         if code == "login":
             out.append({"level": FIX, "code": "login", "who": label,
-                        "what": "Signed out%s." % lasting, "fix": login_fix(role, cfg)})
+                        "what": "Signed out%s." % lasting, "fix": login_fix(role, cfg),
+                        "buttons": login_buttons(role, cfg)})
         else:
             # A passing fault becomes the user's business once it has lasted.
             if level == NOTE and first and now - first >= PERSISTENT_SECONDS and code == "failed":
@@ -345,16 +388,36 @@ def report(cfg=None, now=None, deep=True):
 
 
 def brief(cfg=None, now=None):
-    """At most two lines for the session brief: only what needs the user.
+    """At most two fixes for the session brief: only what needs the user,
+    and one short line more when others were left out.
 
     Shown at every session start until it is fixed, like the row above it
     that says the same thing in three words. A reminder held back for some
     hours was tried first: the next session to start was as likely to be an
-    unattended one as the user's own, and it used the reminder up."""
+    unattended one as the user's own, and it used the reminder up. A third
+    fault dropped without a word was never seen: one account stayed signed
+    out for seventeen days behind two others."""
     try:
         fixes = [item for item in findings(cfg, now, deep=False) if item["level"] == FIX]
-        return ["Needs you: %s %s Fix: %s" % (item["who"], item["what"][0].lower() + item["what"][1:],
-                                              item["fix"]) for item in fixes[:2]]
+        lines = ["Needs you: %s %s Fix: %s" % (item["who"], item["what"][0].lower() + item["what"][1:],
+                                               item["fix"]) for item in fixes[:2]]
+        if len(fixes) > 2:
+            lines.append("Needs you: %d more. Ask for the Second Wind health check." % (len(fixes) - 2))
+        return lines
+    except Exception:
+        return []
+
+
+def buttons(cfg=None, now=None):
+    """Every fix that is a button: who it is for, the question to ask, and
+    each choice with the command it runs. For whoever shows the brief; the
+    commands are never the person's to read or type."""
+    try:
+        return [{"who": item["who"],
+                 "question": "%s: %s What would you like to do?" % (item["who"], item["what"]),
+                 "buttons": item["buttons"]}
+                for item in findings(cfg, now, deep=False)
+                if item["level"] == FIX and item.get("buttons")]
     except Exception:
         return []
 
@@ -417,6 +480,8 @@ def main(argv=None):
                     help="state files only: skip the timer and client-version checks")
     a = ap.parse_args(argv)
     cfg = swlib.load_config()
+    if cfg:
+        swlib.settle_plans(cfg)
     if a.tidy and cfg:
         print("Removed %d surplus files. Originals and the newest %d backups of each "
               "file were kept." % (tidy(cfg), swlib.BACKUPS_KEPT))

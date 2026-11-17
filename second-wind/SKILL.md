@@ -91,16 +91,33 @@ ledger; review it with `python3 "$SW/scripts/report.py" 7`.
 
 ```bash
 python3 "$SW/scripts/health.py"          # what needs the user, and the fix for each
+python3 "$SW/scripts/login.py"           # sign every signed-out account in again
+python3 "$SW/scripts/login.py" cursor    # or one role; you run these, the user clicks
 python3 "$SW/scripts/update.py" --check  # is there a newer version
 python3 "$SW/scripts/update.py"          # show what is new, ask, then update
 ```
 
 Run `health.py` when a usage row says a refresh failed, when a delegation fails
 in a way that looks like sign-in, or when the user asks whether everything is
-working. Relay its "Needs you" items with their fix exactly; they name the
-account and the command. A line starting "Needs you:" in the session brief is
-the same report: pass it on once, do not act on it yourself. A sign-in is the
-user's to do. Update only when the user asks; it fast-forwards the checkout the
+working. Relay its "Needs you" items in its own words. A line starting "Needs
+you:" in the session brief is the same report: pass it on once.
+
+A sign-in is always offered as a button, never as a command. Do not show the
+user a command, a path or a terminal line for it, and do not tell them to run
+anything. When an account is signed out, or signed in as another account, ask
+with your question tool that shows buttons where you have one (one short
+question otherwise): "Sign in" for a signed-out account, "Sign in again" or
+"Keep the new one" for a changed one, and always "Not now". On their choice
+you run it yourself: `login.py ROLE`, `login.py ROLE --switch` (signs out
+first, then in) or `login.py ROLE --keep` (accepts the account signed in now).
+`health.py --json` gives each fault's buttons with their commands. The command
+runs the client's own sign-in, which opens the vendor's page, then reads the
+usage again to prove whose sign-in it is. One step is the user's: approving
+the sign-in in the browser as the account named. Say so, and never type a
+password or a code for them. When its output ends with a BUTTONS block, offer
+those choices the same way and run the one chosen. A plan that is
+upgraded or downgraded under the same sign-in needs nobody: it is accepted at
+the next reading and noted on the panel for a week. Update only when the user asks; it fast-forwards the checkout the
 skill was installed from and refuses one with local changes.
 
 ## Harness integration

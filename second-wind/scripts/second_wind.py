@@ -708,6 +708,10 @@ def command_run(args: argparse.Namespace) -> int:
     role = profile.get("_role", args.account)
     if config.get("version") == 4 and role in ROLE_NAMES:
         import swlib
+        # A plan that changed under the same sign-in is accepted, and said.
+        for change in swlib.settle_plans(config):
+            print(f"second-wind: {change['label']} {swlib.plan_change_words(change)}; "
+                  "now expected.", file=sys.stderr)
         drift = swlib.identity_drift(role, config)
         if drift:
             raise WindError(f"{role} sign-in changed: {drift}; restore it or explicitly repin it")

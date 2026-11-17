@@ -197,6 +197,11 @@ done
 if [ -f "$flog" ] && [ "$(wc -l < "$flog")" -gt 4000 ]; then
   tail -n 2000 "$flog" > "$flog.tmp" && mv "$flog.tmp" "$flog"
 fi
+# A plan that changed under the same sign-in is accepted here, once the
+# readers have said what they saw, so the next job is not refused for it.
+if [ -n "$due" ]; then
+  python3 "$HERE/swlib.py" --settle-plans >/dev/null 2>&1 || true
+fi
 # The diary, when it is on: which kind of status each reader ended in this run.
 if [ -n "$due" ]; then
   python3 "$HERE/swlib.py" --field-note-refresh >/dev/null 2>&1 || true

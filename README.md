@@ -55,7 +55,7 @@ Personal Claude  ▊░░░░░░░░░░░   6%  ███░░░�
 Codex            ············  n/a  ██▍░░░░░░░░░  20%
 Cursor           login expired, sign in again
 Readings 1m to 12m old.
-Needs you: Cursor signed out. Fix: Run `cursor-agent` in a terminal and sign in.
+Needs you: Cursor signed out. Fix: Choose Sign in. It opens the sign-in page and checks the result; you approve it in the browser.
 ```
 
 A figure older than an hour is never drawn. From there, "have Codex review
@@ -125,14 +125,34 @@ explicitly configured as that client's own sign-in.
 ```bash
 python3 "$SW/scripts/health.py"            # what needs you, and the fix for each
 python3 "$SW/scripts/health.py" --tidy     # also clear its own surplus backups
+python3 "$SW/scripts/login.py"             # sign every signed-out account in again
 python3 "$SW/scripts/update.py" --check    # is there a newer version
 python3 "$SW/scripts/update.py"            # show what is new, ask, then update
 ```
 
 `health.py` reads what the usage readers and the timer left behind and turns it
-into one line per fault: which account to sign in to again and the command for
-it, which client to update, when the fault is in Second Wind itself. It asks no
+into one line per fault: which account to sign in to again, which client to update, when the fault is in Second Wind itself. It asks no
 vendor anything and reads no credential. It exits 1 when something needs you.
+
+`login.py` signs an account in again and does every part of that a program
+can. It runs the client's own sign-in command against that account's own
+folder, which opens the vendor's page. You approve the sign-in there, as the
+account it names; that step is yours and it says so. It then reads the usage
+again, which is the proof that the sign-in works and whose it is.
+
+You are never given a command to type for this. A session that starts with an
+account signed out shows a Sign in button under the usage panel, and your
+assistant runs `login.py` when you choose it. If the browser was on another
+account, you get two more buttons: Switch account, which signs out and starts
+again, and Keep, which accepts the account that is signed in. It reads no credential.
+
+A plan you upgrade or downgrade is recognised by itself. When the same sign-in
+starts reporting another plan, Second Wind expects the new one from the next
+reading, sends a notification and notes the change on the panel for a week. A
+different address still stops jobs to that account until you sign back in or
+run `setup.py --repin`, and so does a plan change in the Codex folder the
+desktop app shares, where switching workspace changes the plan with nobody
+signing in.
 
 `update.py` uses git and nothing else: a fetch, then a fast-forward of the
 checkout the skill was installed from. A checkout with local changes is left

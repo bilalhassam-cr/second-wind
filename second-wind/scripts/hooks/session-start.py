@@ -45,6 +45,32 @@ INSTRUCTION = (
     "further preamble."
 )
 
+# A signed-out account is asked about, not only listed: the line was read past
+# for seventeen days. It is asked as a button. The person is never shown a
+# command or told to run one: the command is here for whoever shows the button.
+LOGIN_OFFER = (
+    " Some 'Needs you' lines above are fixed by a button. After the panel, ask "
+    "each question below once, as a button: use your question tool that shows "
+    "buttons where you have one (AskUserQuestion in Claude Code), otherwise "
+    "ask it as one short question. Add a 'Not now' choice, which does nothing. "
+    "Never show the person a command, a path or a terminal line, and never "
+    "tell them to run anything: when they choose, you run the command "
+    "yourself. A sign-in opens the vendor's page and then checks the result; "
+    "tell them the one step that is theirs is approving it in the browser as "
+    "the account named. Never type a password or a code for them. If the "
+    "output ends with a BUTTONS block, offer those choices the same way."
+)
+
+
+def login_offer(asked):
+    lines = [LOGIN_OFFER]
+    for entry in asked:
+        lines.append("Question: %s" % entry["question"])
+        for button in entry["buttons"]:
+            lines.append("  '%s' runs: %s" % (button["label"], button["command"]))
+    return "\n".join(lines)
+
+
 SOURCES = ("", "startup", "resume", "fork")
 
 
@@ -119,6 +145,7 @@ def main():
            if swlib.reading_enabled(role, cfg)):
         spawn_refresh()
 
+    swlib.settle_plans(cfg)
     lines = swlib.brief_card(cfg)
     if not lines:
         return 0
@@ -138,13 +165,18 @@ def main():
     # What needs the user, with the fix: a signed-out account, a reader this
     # tool broke. Without it a fault sat behind "the last refresh failed" for
     # weeks. State files only, and never more than two lines.
+    offer = ""
     try:
         import health
-        lines.extend(health.brief(cfg))
+        needs = health.brief(cfg)
+        lines.extend(needs)
+        asked = health.buttons(cfg)
+        if asked:
+            offer = login_offer(asked)
     except Exception:
         pass
     check_for_update(cfg)
-    context = "\n".join(lines) + "\n\n" + INSTRUCTION
+    context = "\n".join(lines) + "\n\n" + INSTRUCTION + offer
     print(json.dumps({"hookSpecificOutput": {
         "hookEventName": "SessionStart",
         "additionalContext": context,

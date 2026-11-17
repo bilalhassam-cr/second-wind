@@ -151,6 +151,15 @@ Do not "simplify" these away; each cost real debugging time.
   account's home (1,600 of them by 9 Nov 2026). Verified with every stdin and
   session variant on 9 Nov 2026.
 
+- `claude auth status` said `loggedIn: true` for three days in November 2026
+  while the usage tab said the login had expired. A sign-in is proved by a
+  reading, never by the client's status command, so `login.py` reads again.
+- A subscription that lapsed on its billing date read as a changed sign-in:
+  same address, Pro Lite one reading and Free the next, and every job to it
+  was refused until `--repin`. `settle_plans` accepts a plan change under the
+  same address, except in the Codex folder the desktop app shares and except
+  a plan another Codex role of that address is pinned to. Those two are a
+  different workspace, which is the case the plan comparison exists for.
 - The scheduled refresh runs a copy of the readers in `~/.second-wind/runtime`,
   because launchd cannot read `~/Documents`. A reader that imports a sibling
   the copy lacks dies on the import, on every run, and the forced refresh

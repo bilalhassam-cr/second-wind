@@ -71,15 +71,16 @@ class HealthTests(unittest.TestCase):
         self.assertIn("healthy", lines[0])
         self.assertIn("FINE: Work Claude, Codex, Cursor", lines)
 
-    def test_a_signed_out_account_names_the_command_and_how_long(self):
+    def test_a_signed_out_account_has_a_sign_in_button_and_says_how_long(self):
         self.reading("cursor", age=11 * 86400, included_pct=3)
         self.failures("cursor", 40)
         self.status("cursor", "LOGIN EXPIRED: run cursor-agent in a terminal and sign in again.")
         item = self.by_who("Cursor")[0]
         self.assertEqual((item["level"], item["code"]), ("fix", "login"))
         self.assertIn("40 failed readings", item["what"])
-        self.assertIn("cursor-agent", item["fix"])
+        self.assertNotIn("cursor-agent", item["fix"])
         self.assertIn("user@example.com", item["fix"])
+        self.assertEqual(item["buttons"][0]["label"], "Sign in")
 
     def test_an_older_reader_that_only_saw_the_sign_in_screen_is_still_a_login(self):
         self.status("cursor", "FAILED: usage panel did not appear. Last of the screen: "
@@ -89,7 +90,9 @@ class HealthTests(unittest.TestCase):
     def test_codex_login_names_its_own_home(self):
         self.cfg["codex"]["config_dir"] = "~/.codex-two"
         self.status("codex", "LOGIN EXPIRED: sign in again.")
-        self.assertIn("CODEX_HOME=~/.codex-two codex login", self.by_who("Codex")[0]["fix"])
+        self.assertTrue(self.by_who("Codex")[0]["buttons"])
+        self.assertEqual(health.login_command("codex", self.cfg)["by_hand"],
+                         "CODEX_HOME=~/.codex-two codex login")
 
     def test_a_crashed_reader_is_our_fault_and_says_so(self):
         self.status("codex", "FAILED: ModuleNotFoundError: No module named 'card_json'")
@@ -108,8 +111,9 @@ class HealthTests(unittest.TestCase):
     def test_the_primary_is_signed_in_through_its_reader_profile(self):
         self.cfg["reader"] = {"enabled": True, "config_dir": "~/.claude-usage"}
         self.status("primary", "LOGIN EXPIRED: run claude in a terminal for ~/.claude-usage and sign in again.")
-        fix = self.by_who("Work Claude")[0]["fix"]
-        self.assertIn("CLAUDE_CONFIG_DIR=~/.claude-usage claude auth login", fix)
+        self.assertTrue(self.by_who("Work Claude")[0]["buttons"])
+        self.assertEqual(health.login_command("primary", self.cfg)["by_hand"],
+                         "CLAUDE_CONFIG_DIR=~/.claude-usage claude auth login")
 
     def test_an_antigravity_sign_in_command_keeps_its_case(self):
         self.cfg["accounts"] = {"agy2": {"kind": "antigravity", "label": "Gemini two",
@@ -165,8 +169,20 @@ class HealthTests(unittest.TestCase):
         self.assertTrue(first[0].startswith("Needs you: Cursor"))
         self.assertEqual(health.brief(self.cfg, self.now + 60), first)
         self.status("codex", "LOGIN EXPIRED: sign in again.")
-        self.status("primary", "LOGIN EXPIRED: sign in again.")
         self.assertEqual(len(health.brief(self.cfg, self.now)), 2)
+
+    def test_brief_says_how_many_it_left_out(self):
+        # A third fault dropped without a word was never seen: one account
+        # stayed signed out for seventeen days behind two others.
+        self.status("cursor", "LOGIN EXPIRED: sign in again.")
+        self.status("codex", "LOGIN EXPIRED: sign in again.")
+        self.status("primary", "LOGIN EXPIRED: sign in again.")
+        lines = health.brief(self.cfg, self.now)
+        self.assertEqual(len(lines), 3)
+        self.assertEqual(sum(line.count(" Fix: ") for line in lines), 2)
+        self.assertTrue(lines[2].startswith("Needs you: 1 more."), lines[2])
+        self.assertNotIn("health.py", lines[2])
+        self.assertEqual(len(health.buttons(self.cfg, self.now)), 3)
 
     def test_brief_never_raises_and_notes_are_not_in_it(self):
         self.status("codex", "FAILED: Usage endpoint is rate limited.")
