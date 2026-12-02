@@ -271,6 +271,14 @@ def antigravity_findings(cfg, now):
     return out
 
 
+def model_findings(cfg, now):
+    """A model the account no longer offers, a thinking level it does not
+    take, or a newer model than the one in use. From the saved lists only:
+    models.py reads them on the refresh, so this never runs a client."""
+    import models
+    return models.findings(cfg, now, fix=FIX, note=NOTE)
+
+
 def _sentence(text):
     text = text.strip()
     return (text[:1].upper() + text[1:] + ("" if text.endswith(".") else ".")) if text else ""
@@ -339,7 +347,7 @@ def findings(cfg=None, now=None, deep=True):
             out.extend(role_findings(role, cfg, now))
         except Exception:
             continue
-    for part in (antigravity_findings, ):
+    for part in (antigravity_findings, model_findings):
         try:
             out.extend(part(cfg, now))
         except Exception:
@@ -478,6 +486,8 @@ def main(argv=None):
                     help="remove surplus backups and stray temp files of our own first")
     ap.add_argument("--quick", action="store_true",
                     help="state files only: skip the timer and client-version checks")
+    ap.add_argument("--models", action="store_true",
+                    help="also print each account's model, newest model and thinking levels")
     a = ap.parse_args(argv)
     cfg = swlib.load_config()
     if cfg:
@@ -491,6 +501,10 @@ def main(argv=None):
                           "findings": found}, indent=2))
     else:
         print("\n".join(lines))
+        if a.models and cfg:
+            import models
+            print("\nMODELS")
+            print("\n".join("  " + line for line in models.print_report(cfg)))
     return 1 if any(item["level"] == FIX for item in found) else 0
 
 

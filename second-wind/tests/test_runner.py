@@ -299,6 +299,16 @@ print(json.dumps(dict(status='SUCCESS',response='ARGS='+' '.join(sys.argv[1:])+'
         self.assertEqual(missing.returncode, 2)
         self.assertIn('home does not exist', missing.stderr)
 
+    def test_a_thinking_level_saved_with_the_account_is_sent_unless_the_call_names_one(self):
+        self.update('agy', kind='antigravity', label='Antigravity', model='m-high', effort='high')
+        self.fake('agy', self.AGY)
+        saved = self.task('agy', '--review')
+        self.assertEqual(saved.returncode, 0, saved.stderr)
+        self.assertIn('--effort high', saved.stdout)
+        override = self.task('agy', '--review', '--effort', 'low')
+        self.assertIn('--effort low', override.stdout)
+        self.assertNotIn('--effort high', override.stdout)
+
     def test_antigravity_error_status_and_sign_out_are_failures(self):
         self.update('agy', kind='antigravity', label='Antigravity')
         self.fake('agy', self.AGY)

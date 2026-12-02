@@ -125,6 +125,7 @@ explicitly configured as that client's own sign-in.
 ```bash
 python3 "$SW/scripts/health.py"            # what needs you, and the fix for each
 python3 "$SW/scripts/health.py" --tidy     # also clear its own surplus backups
+python3 "$SW/scripts/health.py" --models   # also each account's model, newest model and thinking levels
 python3 "$SW/scripts/login.py"             # sign every signed-out account in again
 python3 "$SW/scripts/update.py" --check    # is there a newer version
 python3 "$SW/scripts/update.py"            # show what is new, ask, then update
@@ -133,6 +134,17 @@ python3 "$SW/scripts/update.py"            # show what is new, ask, then update
 `health.py` reads what the usage readers and the timer left behind and turns it
 into one line per fault: which account to sign in to again, which client to update, when the fault is in Second Wind itself. It asks no
 vendor anything and reads no credential. It exits 1 when something needs you.
+
+It also checks models. Each account's model list is read from the client
+itself: the list Codex keeps in its own folder, `agy models`, `grok models` and
+`cursor-agent models` hourly, and for Claude, which has no list command, one
+short request per alias and per exact model in use, once a day, each answered
+with the name of the model that replied. The check flags a model the account no
+longer offers, a thinking level the model does not take, and a newer model than
+the one in use. Where the choice is Second Wind's own, the fix is a Switch
+button; a choice in a client's own settings file is named, never edited. The
+`/second-wind` picker builds its Codex and Claude choices from the same lists,
+so it never offers a model the account does not have.
 
 `login.py` signs an account in again and does every part of that a program
 can. It runs the client's own sign-in command against that account's own

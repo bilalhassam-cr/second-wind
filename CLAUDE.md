@@ -151,6 +151,15 @@ Do not "simplify" these away; each cost real debugging time.
   account's home (1,600 of them by 9 Nov 2026). Verified with every stdin and
   session variant on 9 Nov 2026.
 
+- Google retired Gemini 4 Argon and 3.8 Flash on 30 November 2026 and every
+  job to both Antigravity accounts failed while health said FINE. `models.py`
+  now reads every account's model list; health flags a retired model.
+- A Claude alias resolves inside the client. Claude Code 2.1.312 still sent
+  `fable` to Fable 5.1 when Fable 5.2 answered by its exact id, so the newest
+  model is found by asking for the next id, never from the alias.
+- `agy --log-file` is a global flag: `agy models --log-file X` is refused.
+- Codex's models_cache.json is rewritten only when the client fetches, so its
+  own `fetched_at` is the list's age, not the time the file was read.
 - `claude auth status` said `loggedIn: true` for three days in November 2026
   while the usage tab said the login had expired. A sign-in is proved by a
   reading, never by the client's status command, so `login.py` reads again.

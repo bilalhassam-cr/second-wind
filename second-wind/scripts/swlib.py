@@ -534,6 +534,10 @@ def model_menu(worker, cfg=None):
     """
     cfg = load_config() if cfg is None else cfg
     configured = ((cfg.get("picker") or {}).get("models") or {}).get(worker)
+    if not (isinstance(configured, list) and configured):
+        live = live_model_menu(worker)
+        if live:
+            return live
     entries = configured if isinstance(configured, list) and configured \
         else PICKER_MODELS.get(worker, ("default",))
     rows = []
@@ -542,6 +546,70 @@ def model_menu(worker, cfg=None):
         if row and row not in rows:
             rows.append(row)
     return rows
+
+
+def models_path(name):
+    """Where models.py keeps one account's model list."""
+    return os.path.join(sw_home(), "models-%s.json" % re.sub(r"[^A-Za-z0-9_-]", "-", name))
+
+
+def load_models(name):
+    try:
+        with open(models_path(name)) as handle:
+            data = json.load(handle)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+# What each Claude alias is for, in a picker row. The model behind the alias
+# comes from the account's own answer, so the row names what will run.
+CLAUDE_PICKER = (("fable", "high", "the strongest model, long deliverables"),
+                 ("opus", "high", "hard reasoning, spends heavily"),
+                 ("sonnet", "medium", "everyday tasks, light on the allowance"),
+                 ("haiku", "low", "the cheapest pass"))
+
+
+def live_model_menu(worker):
+    """Picker rows built from the account's own model list, or [] when there
+    is none yet. Fixed presets went stale twice: a Free Codex account was
+    offered two models it does not have, and a newer pair went unoffered."""
+    data = load_models(worker)
+    models = [m for m in (data.get("models") or []) if isinstance(m, dict) and m.get("id")]
+    rows = []
+    if worker in CODEX_ROLES and models:
+        top = models[0]
+        levels = top.get("efforts") or []
+        wanted = [e for e in ("high", "medium") if not levels or e in levels] or \
+            [top.get("default_effort") if top.get("default_effort") in levels else levels[-1]]
+        for effort in wanted:
+            if effort:
+                rows.append({"model": top["id"], "effort": effort,
+                             "text": "%s %s" % (top["id"], effort),
+                             "note": "%s, %s effort: %s" % (
+                                 top.get("label") or top["id"], effort,
+                                 "the newest it offers, complex work" if effort == "high"
+                                 else "everyday tasks")})
+        if len(models) > 1:
+            second = models[1]
+            effort = "high" if not second.get("efforts") or "high" in second["efforts"] \
+                else second.get("default_effort")
+            rows.append({"model": second["id"], "effort": effort,
+                         "text": " ".join(part for part in (second["id"], effort) if part),
+                         "note": "%s%s: the next model it offers" % (
+                             second.get("label") or second["id"],
+                             ", %s effort" % effort if effort else "")})
+    elif worker in CLAUDE_ROLES and (data.get("newest") or data.get("aliases")):
+        # The newest that answered, not the alias: a client older than a
+        # model keeps its alias on the one before (fable meant 5.1 after
+        # 5.2 was out).
+        chosen = dict(data.get("aliases") or {}, **(data.get("newest") or {}))
+        for alias, effort, why in CLAUDE_PICKER:
+            model = chosen.get(alias)
+            if model:
+                rows.append({"model": model, "effort": effort, "text": "%s %s" % (model, effort),
+                             "note": "%s, %s effort: %s" % (model, effort, why)})
+    return rows[:4]
 
 
 def parse_model_entry(entry):
@@ -1212,6 +1280,8 @@ RUNTIME_FILES = (
     # claude-usage.py imports it. Left out, every scheduled Claude reading
     # died on the import for nineteen days; a test now reads the imports.
     "card_json.py",
+    # Reads each account's model list hourly, Claude's daily.
+    "models.py",
 )
 
 

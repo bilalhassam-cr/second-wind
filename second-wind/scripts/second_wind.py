@@ -127,6 +127,8 @@ def account(config: dict[str, Any], name: str) -> dict[str, Any]:
         raise WindError(f"account {name!r} needs its own config_dir")
     if "model" in value and (not isinstance(value["model"], str) or not value["model"].strip()):
         raise WindError(f"account {name!r} model must be a non-empty string")
+    if "effort" in value and (not isinstance(value["effort"], str) or not value["effort"].strip()):
+        raise WindError(f"account {name!r} effort must be a non-empty string")
     if kind == "antigravity":
         for key in ("home", "binary"):
             if key in value and (not isinstance(value[key], str) or not value[key].strip()):
@@ -698,11 +700,13 @@ def command_run(args: argparse.Namespace) -> int:
     model = args.model or profile.get("model")
     if model:
         command += ["--model", model]
-    if args.effort:
+    # A thinking level saved with the account applies unless the call names one.
+    effort = args.effort or (profile.get("effort") if kind != "cursor" else None)
+    if effort:
         if kind == "codex":
-            command += ["-c", f'model_reasoning_effort="{args.effort}"']
+            command += ["-c", f'model_reasoning_effort="{effort}"']
         else:
-            command += ["--reasoning-effort" if kind == "grok" else "--effort", args.effort]
+            command += ["--reasoning-effort" if kind == "grok" else "--effort", effort]
 
     # A cached, explicitly observed identity/plan change blocks delegation.
     role = profile.get("_role", args.account)
@@ -837,7 +841,7 @@ def command_run(args: argparse.Namespace) -> int:
         output=output,
         returncode=returncode,
         elapsed=elapsed,
-        diagnostics=diagnostics, config=config, model=model or "default", effort=args.effort or "default",
+        diagnostics=diagnostics, config=config, model=model or "default", effort=effort or "default",
     )
     if output:
         print(output, end="" if output.endswith("\n") else "\n")
