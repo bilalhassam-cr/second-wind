@@ -2264,8 +2264,8 @@ def brief_card(cfg=None, now=None):
         rows.extend(note_line(notes))
 
     header = "%s  %s  %s" % (" " * width,
-                             "5-hour".ljust(BAR_CELLS + 5),
-                             "weekly".ljust(BAR_CELLS + 5))
+                             "5-hour used".ljust(BAR_CELLS + 5),
+                             "weekly used".ljust(BAR_CELLS + 5))
     lines = [header.rstrip()] + rows
     if ages:
         oldest, newest = short_age(max(ages)), short_age(min(ages))

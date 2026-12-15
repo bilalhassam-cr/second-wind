@@ -57,5 +57,38 @@ class Windows(unittest.TestCase):
         self.assertEqual([w["name"] for w in card_json.windows("codex", "bars", usage)], ["Week"])
 
 
+class Antigravity(unittest.TestCase):
+    """The pop-up lists Antigravity accounts as the text panel does."""
+
+    CFG = {"accounts": {"agy": {"kind": "antigravity", "label": "Antigravity"}}}
+
+    def reading(self, usage):
+        original = card_json.swlib.load_antigravity_usage
+        card_json.swlib.load_antigravity_usage = lambda name: usage
+        self.addCleanup(setattr, card_json.swlib, "load_antigravity_usage", original)
+        return card_json.antigravity_account("agy", self.CFG, now=NOW)
+
+    def test_a_current_reading_draws_both_windows(self):
+        row = self.reading({"read_at": NOW - 60, "groups": [
+            {"name": "Gemini Models", "buckets": [
+                {"window": "weekly", "used_pct": 17.5, "reset_time": "2026-10-08T00:27:22Z"},
+                {"window": "5h", "used_pct": 4, "reset_time": "2026-10-04T13:00:00Z"}]},
+            {"name": "Claude and GPT models", "buckets": [
+                {"window": "weekly", "used_pct": 2, "reset_time": None}]}]})
+        self.assertEqual(row["kind"], "bars")
+        self.assertEqual([(w["name"], w["pct"]) for w in row["windows"]],
+                         [("5-hour", 4), ("Week", 17.5)])
+        self.assertEqual(row["windows"][1]["resets_at"], 1791419242)
+        self.assertIn("Claude and GPT models week 2%", row["notes"])
+
+    def test_an_old_or_missing_reading_is_not_drawn_as_current(self):
+        self.assertEqual(self.reading({})["kind"], "reason")
+        self.assertEqual(self.reading({"read_at": NOW - 3 * 3600, "groups": []})["kind"], "reason")
+
+    def test_a_failed_reading_says_so(self):
+        row = self.reading({"read_at": NOW, "error": "signed out"})
+        self.assertEqual(row["reason"], "usage reading failed: signed out")
+
+
 if __name__ == "__main__":
     unittest.main()
