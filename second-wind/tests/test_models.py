@@ -34,7 +34,10 @@ CURSOR_LIST = ("Available models\n\nauto - Auto (current, default)\n"
 
 
 def codex_cache(*rows):
-    return {"fetched_at": "2026-12-01T00:00:00Z", "client_version": "1.0.0",
+    # Fetched now: a fixed date goes stale under STALE_CODEX_LIST as the
+    # calendar moves, and the tests that are not about age start failing.
+    fetched = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    return {"fetched_at": fetched, "client_version": "1.0.0",
             "models": [{"slug": slug, "display_name": slug.upper(), "visibility": vis,
                         "priority": index + 1, "default_reasoning_level": "medium",
                         "supported_reasoning_levels": [{"effort": e} for e in levels]}

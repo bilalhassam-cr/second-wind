@@ -46,7 +46,7 @@ test('the panel draws each limit as a bar, a figure and a ring, and the strip hi
   on('ui.open', async () => ({ value: { isPlaced: true } as never }))
   on('ui.toast', async (_$, e) => { toasts.push(String((e as { text?: string }).text ?? e)); return { value: undefined as never } })
 
-  await $.command.run({ command: 'usage-panel' })
+  await $.command.run({ command: 'usage-panel', args: '' } as never)
 
   // This account's figures go to statusline.sh in the status line's own shape.
   expect(JSON.parse(stdins[0]!)).toEqual({ version: '9.9.9', rate_limits: {
@@ -101,7 +101,7 @@ test('the panel draws each limit as a bar, a figure and a ring, and the strip hi
   const next = JSON.parse(CARD)
   next.accounts[2].windows[0].pct = 85
   CARD = JSON.stringify(next)
-  await $.command.run({ command: 'usage-panel' })
+  await $.command.run({ command: 'usage-panel', args: '' } as never)
   expect(toasts.some(t => t.includes('Codex-team-main week limit at 85%'))).toBe(true)
 
   const term = await $.ui.mount({ plugin: 'usage-panel', surface: 'terminal', ...BAND })

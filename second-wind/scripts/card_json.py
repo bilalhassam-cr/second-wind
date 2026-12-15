@@ -136,6 +136,49 @@ def account(role, cfg):
     return row
 
 
+def _iso_epoch(value):
+    """An agy reset time, '2026-12-21T00:27:22Z', as an epoch, or None."""
+    try:
+        return int(dt.datetime.strptime(str(value), "%Y-%m-%dT%H:%M:%SZ")
+                   .replace(tzinfo=dt.timezone.utc).timestamp())
+    except (TypeError, ValueError):
+        return None
+
+
+def antigravity_account(name, cfg, now=None):
+    """An Antigravity account, by the same rules as its rows in
+    `swlib.brief_card`: a named account, not a role, read by its own reader."""
+    now = time.time() if now is None else now
+    entry = (cfg.get("accounts") or {}).get(name) or {}
+    row = {"role": "antigravity:%s" % name, "label": str(entry.get("label") or name)}
+    usage = swlib.load_antigravity_usage(name)
+    read_at = swlib.number(usage.get("read_at")) if usage else None
+    if read_at is None or now - read_at >= swlib.ANTIGRAVITY_DEAD_SECONDS:
+        row.update(kind="reason", reason="no current reading, refreshing")
+        return row
+    if usage.get("error"):
+        row.update(kind="reason", reason="usage reading failed: %s" % str(usage["error"])[:80])
+        return row
+    main = swlib.antigravity_main_group(usage)
+    found = swlib._antigravity_windows(main or {})
+    out = []
+    for key, name_, hours in (("5h", "5-hour", 5), ("weekly", "Week", 168)):
+        bucket = found.get(key) or {}
+        pct = swlib.number(bucket.get("used_pct"))
+        if pct is not None:
+            out.append({"name": name_, "pct": pct,
+                        "resets_at": _iso_epoch(bucket.get("reset_time")), "hours": hours})
+    reset = swlib.antigravity_reset((found.get("weekly") or {}).get("reset_time"))
+    notes = [swlib.antigravity_group_note(g) for g in usage.get("groups") or [] if g is not main]
+    row.update(kind="bars", age=int(max(0, now - read_at)), stale=False,
+               plan=swlib._known(entry.get("plan")),
+               five=next((w["pct"] for w in out if w["hours"] == 5), None),
+               week=next((w["pct"] for w in out if w["hours"] == 168), None),
+               windows=out,
+               notes=[n for n in notes + (["resets %s" % reset] if reset else []) if n])
+    return row
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--session", default=None)
@@ -150,7 +193,8 @@ def main():
         "configured": True,
         "thresholds": {"five": five, "week": week},
         "now": int(time.time()),
-        "accounts": [account(role, cfg) for role in swlib.enabled_roles(cfg)],
+        "accounts": [account(role, cfg) for role in swlib.enabled_roles(cfg)]
+        + [antigravity_account(name, cfg) for name in swlib.antigravity_accounts(cfg)],
         "destinations": swlib.destinations(cfg),
         "route": {k: route.get(k) for k in ("worker", "label", "model", "effort", "mode")}
         if route else None,

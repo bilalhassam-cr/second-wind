@@ -131,7 +131,7 @@ function textBar(pct: number | null | undefined): string {
 let sw = ''
 let sessionId = ''
 let last: Record<string, number> = {}
-let stopTimer: (() => void) | null = null
+let stopTimer: { cancel: () => void } | null = null
 
 // Where second-wind lives and which session this is, found once per load.
 async function locate($: EngineInterface): Promise<void> {
@@ -221,7 +221,7 @@ export const register: Register = on => {
     if ((await $.store.get('hidden')) === true) await update($, hidden, () => true)
     await $.command.register({ name: 'usage-panel', description: 'Open the second-wind usage panel' })
     await load($)
-    stopTimer?.()
+    stopTimer?.cancel()
     stopTimer = $.clock.every(60_000, () => void load($))
     return next(e)
   })
@@ -245,6 +245,7 @@ export const register: Register = on => {
     const t = c.thresholds ?? { five: 90, week: 80 }
     return (
       <Box columnGap={2} rowGap={0} flexWrap="wrap" alignItems="center">
+        <Text key="used" dimColor>Used:</Text>
         {(c.accounts ?? []).map(a => {
           const f = fullest(a, t)
           return (
@@ -329,6 +330,7 @@ export const register: Register = on => {
           <Button key="strip" label={isHidden ? 'Show strip' : 'Hide strip'} onPress={() => void setHidden($, !isHidden)} />
         </Box>
         {note && <Text dimColor>{note}</Text>}
+        <Text dimColor>Every figure here is the share USED. Codex and Antigravity show the share left, so 75% used there reads 25% left.</Text>
         {(c.accounts ?? []).map((a, i) => {
           const ws = a.windows ?? []
           return (
