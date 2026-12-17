@@ -117,7 +117,7 @@ def account(config: dict[str, Any], name: str) -> dict[str, Any]:
         choices = ", ".join(sorted(config["accounts"]))
         raise WindError(f"unknown account {name!r}; choose one of: {choices}")
     kind = value.get("kind", "claude")
-    if kind not in ("claude", "codex", "grok", "cursor", "grokbot", "antigravity"):
+    if kind not in ("claude", "codex", "grok", "cursor", "grokbot", "antigravity", "muse"):
         raise WindError(f"unsupported client kind: {kind}")
     required = ("label", "config_dir", "expected_email") if kind == "claude" else ("label",)
     for key in required:
@@ -133,6 +133,9 @@ def account(config: dict[str, Any], name: str) -> dict[str, Any]:
         for key in ("home", "binary"):
             if key in value and (not isinstance(value[key], str) or not value[key].strip()):
                 raise WindError(f"Antigravity {key} must be a non-empty path")
+    if kind == "muse" and "assistant" in value and (
+            not isinstance(value["assistant"], str) or not value["assistant"].strip()):
+        raise WindError("Muse assistant must be the assistant's name as the app shows it")
     if kind == "grokbot":
         sources = [key for key in ("api_key_env", "api_key_file") if value.get(key)]
         if len(sources) != 1 or not isinstance(value[sources[0]], str):
@@ -199,6 +202,8 @@ def auth_status(profile: dict[str, Any]) -> dict[str, Any]:
     kind = profile.get("kind", "claude")
     if kind == "grokbot":
         return GrokBot(profile).identity()
+    if kind == "muse":
+        return _sibling("muse").identity(profile)
     if kind != "claude":
         return other_auth_status(profile, kind)
     proc = subprocess.run(
@@ -402,7 +407,8 @@ def record_exchange(
                "read-only" if kind == "codex" and mode == "review" else
                "none, full access" if kind == "codex" and profile.get("full_access") is True else
                "workspace-write" if kind == "codex" else
-               "not enforced, remote bot instruction only" if kind == "grokbot" and mode == "review" else
+               "not enforced, remote bot instruction only" if kind in ("grokbot", "muse") and mode == "review" else
+               "none, remote assistant" if kind == "muse" else
                "plan mode, terminal sandbox, not an OS sandbox" if kind == "antigravity" and mode == "review" else
                "none, dangerously-skip-permissions" if kind == "antigravity" else mode)
     guard = kind == "codex" and (mode == "review" or profile.get("full_access") is not True)
@@ -417,6 +423,10 @@ def record_exchange(
         text = re.sub(r"- Credentials cleared:.*\n- Credentials kept:.*\n",
                       lambda match: "- No subprocess is started.\n- Credentials kept: " + source +
                       ", used to authenticate to api.cursor.com\n", text, count=1)
+    if kind == "muse":
+        text = re.sub(r"- Credentials cleared:.*\n- Credentials kept:.*\n",
+                      "- No subprocess is started and no credential is read.\n"
+                      "- Credentials kept: none; the Muse app's own sign-in, through its window\n", text, count=1)
     cap = int((config.get("log") or {}).get("max_exchange_kb", 200)) * 1024
     if len(text.encode()) > cap:
         text = text.encode()[:cap].decode("utf-8", errors="ignore") + "\n[Exchange capped on disk; stdout was complete.]\n"
@@ -617,8 +627,12 @@ def command_run(args: argparse.Namespace) -> int:
             uuid.UUID(args.resume)
         except ValueError:
             raise WindError("resume requires a native session UUID") from None
+    if getattr(args, "main_chat", False) and profile.get("kind") != "muse":
+        raise WindError("--main-chat is only available for Muse")
     if profile.get("kind") == "grokbot":
         return run_grokbot(args, config, profile)
+    if profile.get("kind") == "muse":
+        return _sibling("muse").run(args, config, profile)
     if args.bot:
         raise WindError("--bot is only available for Grok Bot")
     if not (args.review or args.work):
@@ -1396,6 +1410,8 @@ def parser() -> argparse.ArgumentParser:
     access.add_argument("--review", action="store_true")
     access.add_argument("--work", action="store_true")
     run.add_argument("--bot")
+    run.add_argument("--main-chat", action="store_true",
+                     help="Muse: send in the main chat, not a new side chat")
     run.add_argument("--model")
     run.add_argument("--effort", choices=("low", "medium", "high", "xhigh", "max", "ultra"))
     run.add_argument("--timeout", type=int)
@@ -1434,6 +1450,8 @@ def parser() -> argparse.ArgumentParser:
         sys.path.insert(0, scripts_dir)
     from bot_bridge import add_parser
     add_parser(commands)
+    from muse import add_parser as add_muse
+    add_muse(commands)
     return root
 
 

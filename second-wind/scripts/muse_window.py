@@ -1,0 +1,759 @@
+#!/usr/bin/env python3
+"""Talk to the Muse desktop app through its own window.
+
+Muse has no command-line client and no key of the user's own to call it with,
+so this reads and operates the official app through the macOS Accessibility
+interface, the one a screen reader uses. Nothing is typed, the clipboard is
+not touched and the app is never brought to the front. Every action names the
+control it acts on, and that control is found by its label on the screen as
+it is at that moment; a screen that is not the chat is reported, not guessed
+at. No session cookie or token is read.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import ctypes.util
+import re
+import subprocess
+import sys
+import time
+
+
+BUNDLE = "com.meta.endo"
+# Controls the app draws round a message. They are not part of what was said.
+CHROME = frozenset(("React", "Reply", "More options", "Copy response", "Copy code", "Download code"))
+# The assistant asking the person for permission: a Deny beside one of these.
+# It has been a card in the chat and a panel beside it, with different words.
+ALLOW = frozenset(("Allow", "Allow for this task", "Always allow"))
+QUIET_SECONDS = 8
+# The app's own words for its controls. Any other label was written by the
+# person or the assistant, and is left out of a report.
+KNOWN = CHROME | frozenset((
+    "Muse", "Chat", "Search", "Settings", "Side chats", "New side chat", "Main chat", "Channels", "Chat thread",
+    "Chat messages", "Message", "Send", "Stop", "Attach file", "Feed", "Ideas", "Goals", "Library",
+    "Create a space", "Side chat options", "Resize panel", "Invite", "Dictate a message", "Call your assistant",
+    "Allow", "Allow for this task", "Always allow", "Deny", "Close panel"))
+# What the app adds after a chat's name in the side list.
+NOTES = re.compile(r"(?: Unread updates)?(?: \d+ ?[a-z]{1,3})?(?: More thread actions)?")
+DIALOGS = frozenset(("AXApplicationDialog", "AXApplicationAlertDialog", "AXDialog", "AXSystemDialog"))
+SILENT = frozenset(("AXListMarker", "AXButton", "AXPopUpButton", "AXSlider", "AXImage"))
+IN_USE_SECONDS = 15
+
+
+class MuseError(RuntimeError):
+    """Something stopped the exchange. The message says what, in plain words."""
+
+
+class NotSent(MuseError):
+    """Raised only while it is certain that nothing has been sent."""
+
+
+class Unrecognised(MuseError):
+    """The window is showing something other than the chat."""
+
+
+class Node:
+    __slots__ = ("role", "sub", "desc", "title", "value", "url", "span", "children", "ref")
+
+    def __init__(self, role="", sub="", desc="", title="", value="", url="", span="", ref=None):
+        self.role, self.sub, self.desc, self.title = role, sub, desc, title
+        self.value, self.url, self.ref = value, url, ref
+        # Where a piece of text sits down the page: "top,bottom". Only the
+        # order matters, to tell a new line from a change of style.
+        try:
+            top, bottom = span.split(",")
+            self.span = (float(top), float(bottom))
+        except ValueError:
+            self.span = None
+        self.children = []
+
+    @property
+    def label(self):
+        return self.desc or self.title
+
+    def walk(self):
+        stack = [self]
+        while stack:
+            node = stack.pop()
+            yield node
+            stack.extend(reversed(node.children))
+
+
+def _escape(text):
+    return text.replace("\\", "\\\\").replace("\n", "\\n").replace("|", "\\p")
+
+
+def _unescape(text):
+    out, index = [], 0
+    while index < len(text):
+        if text[index] == "\\" and index + 1 < len(text):
+            out.append({"n": "\n", "p": "|"}.get(text[index + 1], text[index + 1]))
+            index += 2
+        else:
+            out.append(text[index])
+            index += 1
+    return "".join(out)
+
+
+def tree_to_text(root, redact=False):
+    """One line a node: indent, then role|subrole|description|title|value|url|span.
+
+    With redact, nothing that was said or named by the person is printed: a
+    value becomes its length, and so does any label that is not one of the
+    app's own. That is the form to attach to a bug report.
+    """
+    lines = []
+
+    def hide(label):
+        if not label or label in KNOWN:
+            return label
+        if label.startswith("Message in "):
+            return "Message in <%d>" % (len(label) - len("Message in "))
+        return "<%d>" % len(label)
+
+    def visit(node, depth):
+        fields = [node.role, node.sub, node.desc, node.title, node.value, node.url,
+                  "%g,%g" % node.span if node.span else ""]
+        if redact:
+            fields[4] = "<%d>" % len(node.value) if node.value else ""
+            fields[5] = "<url>" if node.url else ""
+            fields[2], fields[3] = hide(node.desc), hide(node.title)
+        lines.append(" " * depth + "|".join(_escape(field) for field in fields).rstrip("|"))
+        for child in node.children:
+            visit(child, depth + 1)
+
+    visit(root, 0)
+    return "\n".join(lines) + "\n"
+
+
+def tree_from_text(text):
+    root, trail = None, []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        depth = len(line) - len(line.lstrip(" "))
+        fields = [_unescape(field) for field in line.strip(" ").split("|")]
+        fields += [""] * (7 - len(fields))
+        node = Node(*fields[:7])
+        if root is None:
+            root, trail = node, [node]
+            continue
+        del trail[max(depth, 1):]
+        trail[-1].children.append(node)
+        trail.append(node)
+    if root is None:
+        raise ValueError("empty tree")
+    return root
+
+
+def _named(label, name):
+    """Whether a control in the side list is the one called name. The app adds
+    notes after the name: unread updates, how old it is, more actions."""
+    return label.startswith(name) and NOTES.fullmatch(label[len(name):]) is not None
+
+
+def _join(pieces):
+    """Text drawn as several pieces, back as it read. A piece that starts
+    below the end of the one before it, with no space between them, began a
+    new line; a piece beside it is only a change of style."""
+    out, last = [], None
+    for text, span in pieces:
+        if (out and last and span and span[0] >= last[1] - 1 and out[-1][-1:].strip() and text[:1].strip()):
+            out.append("\n")
+        if text:
+            out.append(text)
+            last = span or last
+    return "".join(out)
+
+
+def _pieces(node, links=True):
+    if node.role == "AXStaticText":
+        return [(node.value, node.span)]
+    if node.role == "AXLink":
+        return [(_inline(node, links), node.span)]
+    if node.role in SILENT:
+        return []
+    return [piece for child in node.children for piece in _pieces(child, links)]
+
+
+def _inline(node, links=True):
+    if node.role == "AXStaticText":
+        return node.value
+    if node.role == "AXLink":
+        text = node.title or "".join(_inline(child, links) for child in node.children)
+        if not links or not node.url or text.rstrip("/") == node.url.rstrip("/"):
+            return text
+        return "[%s](%s)" % (text, node.url)
+    if node.role in SILENT:
+        return ""
+    return _join(_pieces(node, links))
+
+
+def _list(node, lines, indent):
+    for item in node.children:
+        marker = next((child.value.strip() for child in item.children if child.role == "AXListMarker"), "")
+        number = marker.rstrip(".)")
+        text = "".join(_inline(child) for child in item.children if child.role not in ("AXList", "AXListMarker"))
+        lines.append(indent + (number + ". " if number.isdigit() else "- ") + text.strip())
+        for child in item.children:
+            if child.role == "AXList":
+                _list(child, lines, indent + "   ")
+
+
+def _blocks(node, out, options):
+    """The message as paragraphs, lists and code, in the order it was drawn."""
+    run = []
+
+    def flush():
+        text = _join(run).strip()
+        if text:
+            out.append(text)
+        del run[:]
+
+    for child in node.children:
+        role = child.role
+        if role in ("AXStaticText", "AXLink"):
+            run.extend(_pieces(child))
+            continue
+        flush()
+        if role in ("AXButton", "AXPopUpButton"):
+            if child.label and child.label not in CHROME:
+                options.append(child.label)
+        elif role == "AXList":
+            lines = []
+            _list(child, lines, "")
+            out.append("\n".join(lines))
+        elif child.sub == "AXPreformattedStyleGroup":
+            out.append("```\n" + _inline(child).rstrip("\n") + "\n```")
+        elif role == "AXHeading":
+            out.append("## " + (_inline(child) or child.title).strip())
+        elif role == "AXTable":
+            rows = [row for row in child.walk() if row.role == "AXRow"]
+            out.append("\n".join("| " + " | ".join(_inline(cell).strip() for cell in row.children) + " |"
+                                 for row in rows))
+        elif role == "AXImage":
+            out.append("[image: %s]" % child.label if child.label else "[image]")
+        elif role in SILENT:
+            pass
+        else:
+            _blocks(child, out, options)
+    flush()
+
+
+def read_messages(log):
+    """Who said what, oldest first, from the conversation as the app shows it.
+
+    A message near the visible part is drawn in full, as nested groups. One far
+    above it is a single line of text that begins "User message: " or
+    "Assistant message: ". A line of text on its own is a time or a notice.
+    """
+    result = []
+    for group in log.children:
+        direct = [child for child in group.children if child.role == "AXStaticText"]
+        if direct:
+            first = direct[0].value
+            if first.strip() == "You:":
+                rest = group.children[group.children.index(direct[0]) + 1:]
+                result.append(("user", _join([piece for child in rest
+                                              for piece in _pieces(child, links=False)]).strip()))
+            elif first.startswith("User message: "):
+                result.append(("user", first[len("User message: "):].strip()))
+            elif first.startswith("Assistant message: "):
+                result.append(("assistant", first[len("Assistant message: "):].strip()))
+            continue
+        if any(node.role == "AXSlider" for node in group.walk()):
+            continue
+        out, options = [], []
+        _blocks(group, out, options)
+        text = "\n\n".join(block for block in out if block.strip())
+        if options:
+            text += ("\n\n" if text else "") + "Options offered: " + " | ".join(options)
+        if text:
+            result.append(("assistant", text))
+    return result
+
+
+class Screen:
+    def __init__(self):
+        self.ok, self.reason = False, ""
+        self.composer = self.send = self.new_side_chat = self.main_chat = None
+        self.draft = self.chat = ""
+        self.busy = self.approval = False
+        self.side_chats, self.messages, self.names = [], [], set()
+
+    def row(self, name):
+        """The side chat called name, in the side list."""
+        exact = [node for title, node in self.side_chats if title == name]
+        loose = [node for title, node in self.side_chats if _named(title, name)]
+        return (exact or loose or [None])[0]
+
+
+def read_screen(root):
+    """Recognise the chat screen, or say why this is not it."""
+    screen = Screen()
+    nodes = list(root.walk())
+    for node in nodes:
+        if node.role == "AXSheet" or node.sub in DIALOGS:
+            screen.reason = "a dialog is open in Muse: " + (node.label or node.role)
+            return screen
+    page = next((node for node in nodes if node.role == "AXWebArea"), None)
+    if page is None:
+        screen.reason = "the Muse window shows no page; it may be closed, minimised or still loading"
+        return screen
+    inside = list(page.walk())
+    log = next((node for node in inside if node.role == "AXGroup" and node.desc == "Chat messages"), None)
+    nav = next((node for node in inside if node.role == "AXGroup" and node.desc == "Side chats"), None)
+    held = set()
+    for area in (log, nav):
+        if area is not None:
+            held.update(id(node) for node in area.walk())
+    outside = [node for node in inside if id(node) not in held]
+    screen.composer = next((node for node in outside if node.role == "AXTextArea" and
+                            (node.label == "Message" or node.label.startswith("Message in "))), None)
+    everywhere = [node for node in inside if node.role == "AXButton"]
+    screen.new_side_chat = next((node for node in everywhere if node.label == "New side chat"), None)
+    for node in nav.children if nav is not None else ():
+        if node.role == "AXHeading":
+            break
+        if node.role == "AXButton" and _named(node.label, "Main chat"):
+            screen.main_chat = node
+    missing = [name for name, found in (("the conversation", log), ("the message box", screen.composer),
+                                        ("New side chat", screen.new_side_chat),
+                                        ("Main chat", screen.main_chat)) if found is None]
+    if missing:
+        seen = []
+        for node in inside:
+            if node.role in ("AXButton", "AXLink", "AXHeading") and node.label and node.label not in seen:
+                seen.append(node.label)
+        screen.reason = ("Muse is not showing the chat (no " + ", no ".join(missing) + "). On screen: " +
+                         (", ".join(seen[:12]) or "nothing with a label"))
+        return screen
+    screen.ok = True
+    screen.draft = screen.composer.value
+    label = screen.composer.label
+    screen.chat = label[len("Message in "):] if label.startswith("Message in ") else ""
+    buttons = [node for node in outside if node.role == "AXButton"]
+    screen.send = next((node for node in buttons if node.label == "Send"), None)
+    screen.busy = any(node.label == "Stop" for node in buttons)
+    asked = {node.label for node in inside if node.role in ("AXButton", "AXPopUpButton")}
+    screen.approval = "Deny" in asked and bool(asked & ALLOW)
+    screen.names = {node.label for node in buttons if node.label}
+    listed = False
+    for node in nav.children:
+        if node.role == "AXHeading":
+            listed = node.title == "Side chats"
+        elif listed and node.role == "AXButton" and node.title and node.label != "New side chat":
+            screen.side_chats.append((node.title, node))
+    screen.messages = read_messages(log)
+    return screen
+
+
+def replies_after(messages, tag):
+    """What the assistant said after the message that carries tag, or None
+    when that message is not on the screen."""
+    last = None
+    for index, (who, text) in enumerate(messages):
+        if who == "user" and tag in text:
+            last = index
+    if last is None:
+        return None
+    return [text for who, text in messages[last + 1:] if who == "assistant"]
+
+
+def _same(left, right):
+    return " ".join(left.split()) == " ".join(right.split())
+
+
+class Window:
+    """The conversation, as a person at the window would work it."""
+
+    def __init__(self, assistant=None, backend=None, sleep=time.sleep, clock=time.monotonic):
+        self.assistant = assistant
+        self.backend = backend or Mac()
+        self.sleep, self.clock = sleep, clock
+        self.saw_busy = False
+        self.title = ""
+        self.origin = None
+
+    def screen(self):
+        return read_screen(self.backend.tree())
+
+    def wait(self, test, seconds, failure, error=MuseError):
+        end = self.clock() + seconds
+        while True:
+            screen = self.screen()
+            if screen.ok and test(screen):
+                return screen
+            if self.clock() >= end:
+                raise error(failure + ("" if screen.ok else ": " + screen.reason))
+            self.sleep(0.5)
+
+    def press(self, node, label):
+        # The node comes from the screen just read, and is pressed only if it
+        # is the control that was asked for.
+        if node is None or not _named(node.label, label):
+            raise MuseError("no " + label + " control on the screen")
+        self.backend.press(node)
+
+    def show(self, name):
+        """Open the side chat called name; an empty name is the main chat.
+
+        The main chat opens on a press. A side chat's row does not: it opens
+        on Return while it holds the keyboard focus. So the row is given the
+        focus, the screen is read again, and Return goes to Muse alone, and
+        only if that row reports that it has the focus and the message box
+        is empty.
+        """
+        screen = self.screen()
+        if not screen.ok:
+            raise Unrecognised("UNRECOGNISED SCREEN: " + screen.reason)
+        if not name:
+            self.press(screen.main_chat, "Main chat")
+            return
+        row = screen.row(name)
+        if row is None:
+            raise MuseError("that side chat is not in Muse's list")
+        self.backend.focus(row)
+        self.sleep(0.5)
+        screen = self.screen()
+        row = screen.row(name) if screen.ok else None
+        if row is None or screen.draft.strip() or not self.backend.has_focus(row):
+            raise MuseError("the side chat could not be selected in Muse's list")
+        self.backend.press_return()
+
+    def ready(self, error=NotSent):
+        """The chat screen, with the right assistant on it."""
+        started = self.backend.prepare()
+        end = self.clock() + (60 if started else 6)
+        while True:
+            root = self.backend.tree()
+            screen = read_screen(root)
+            if not started and not any(node.role == "AXWindow" for node in root.children):
+                # Running with its window closed: ask for the window again,
+                # behind whatever is in front, and allow it time to load.
+                self.backend.reopen()
+                started, end = True, self.clock() + 60
+            if screen.ok or self.clock() >= end or screen.reason.startswith("a dialog is open"):
+                break
+            self.sleep(1)
+        if not screen.ok:
+            raise Unrecognised("UNRECOGNISED SCREEN: " + screen.reason)
+        if screen.approval:
+            # Its panel covers the assistant's name, and nothing should be
+            # started on top of a question to the person.
+            raise error("Muse is waiting for your approval of a request; allow or deny it in Muse first")
+        if self.assistant and self.assistant not in screen.names:
+            raise error("Muse is not showing the assistant this account is set up for")
+        return screen
+
+    def free(self, seconds=60):
+        """Wait for the person to stop using Muse, and for an empty message box.
+
+        Changing the chat under someone who is typing would send their words to
+        the wrong place, so a window in use is left alone.
+        """
+        end = self.clock() + seconds
+        while self.backend.in_use():
+            if self.clock() >= end:
+                raise NotSent("Muse is in use at the moment; try again when it is free")
+            self.sleep(3)
+        screen = self.ready()
+        if screen.draft.strip():
+            raise NotSent("there is an unsent draft in Muse's message box; send or clear it first")
+        return screen
+
+    def send(self, text, tag, main=False, sending=lambda: None):
+        """Put text in the message box of a new side chat and send it.
+
+        sending is called once the message is in the box and checked, straight
+        before Send is pressed. Up to that call nothing has been sent.
+        """
+        try:
+            screen = self.free()
+            self.origin = screen.chat
+            if main:
+                if screen.chat:
+                    self.show("")
+                    screen = self.wait(lambda s: not s.chat and not s.draft, 15, "the main chat did not open")
+            else:
+                self.press(screen.new_side_chat, "New side chat")
+                screen = self.wait(lambda s: not s.messages and not s.draft and not s.chat, 15,
+                                   "the new side chat did not open")
+            self.backend.set_value(screen.composer, text)
+            try:
+                screen = self.wait(lambda s: _same(s.draft, text) and s.send is not None, 10,
+                                   "the message did not go into Muse's message box")
+            except MuseError:
+                self.backend.set_value(self.screen().composer, "")
+                raise
+        except NotSent:
+            raise
+        except MuseError as exc:
+            raise NotSent(str(exc)) from None
+        sending()
+        self.press(screen.send, "Send")
+        self.wait(lambda s: replies_after(s.messages, tag) is not None and not _same(s.draft, text), 30,
+                  "Send was pressed but the message has not appeared in the chat")
+
+    def open_job(self, title, tag):
+        """Show the chat that holds the tagged message."""
+        screen = self.ready(MuseError)
+        if replies_after(screen.messages, tag) is not None:
+            self.origin = None
+            return
+        try:
+            screen = self.free(20)
+        except NotSent as exc:
+            raise MuseError(str(exc)) from None
+        self.origin = screen.chat
+        if title and screen.row(title) is None:
+            raise MuseError("the side chat for the last job is not listed in Muse; open it there, then check again")
+        self.show(title)
+        self.wait(lambda s: replies_after(s.messages, tag) is not None, 15,
+                  "the chat for the last job did not open; open it in Muse, then check again")
+
+    def collect(self, tag, seen, deadline, checkpoint=lambda texts: None, patience=45):
+        """Wait for the reply. Returns (new texts, state): settled, waiting,
+        approval or moved. Texts already returned (seen) are not repeated.
+        patience is how long an assistant that has shown no sign of starting
+        is given before the chat is called idle."""
+        previous, fresh, started = None, [], self.clock()
+        changed = started
+        while True:
+            screen = self.screen()
+            if not screen.ok:
+                raise Unrecognised("UNRECOGNISED SCREEN: " + screen.reason)
+            mine = replies_after(screen.messages, tag)
+            if mine is not None:
+                if screen.chat:
+                    self.title = screen.chat
+                fresh = mine[seen:]
+                checkpoint(fresh)
+            # The approval panel takes the window to another chat, so it is
+            # looked for before deciding the chat was moved.
+            if screen.approval:
+                return fresh, "approval"
+            if mine is None:
+                return fresh, "moved"
+            if screen.busy or mine != previous:
+                changed = self.clock()
+                self.saw_busy = self.saw_busy or screen.busy
+            # Settled is nothing running and nothing new for a while: the
+            # assistant says a line, then goes quiet for some seconds before
+            # it asks for approval or carries on. With no reply at all, it is
+            # given longer to start.
+            elif (self.clock() - changed >= QUIET_SECONDS and
+                  (fresh or self.saw_busy or self.clock() - started >= patience)):
+                return fresh, "settled"
+            previous = mine
+            if self.clock() >= deadline:
+                return fresh, "waiting"
+            self.sleep(2)
+
+    def restore(self):
+        """Put the window back on the chat it was showing, unless someone is
+        using it by now."""
+        if self.origin is None or self.backend.in_use():
+            return
+        screen = self.screen()
+        if not screen.ok or screen.chat == self.origin:
+            return
+        if not self.origin or screen.row(self.origin) is not None:
+            self.show(self.origin)
+
+
+class Mac:
+    """The Accessibility interface, called directly. macOS only."""
+
+    def __init__(self, bundle=BUNDLE):
+        self.bundle = bundle
+        self.cf = self.ax = self.app = None
+        self.pid = None
+        self.names, self.owned = {}, []
+
+    def _load(self):
+        if self.cf is not None:
+            return
+        if sys.platform != "darwin":
+            raise NotSent("Muse can only be reached on a Mac, through its desktop app")
+        pointer, c_long = ctypes.c_void_p, ctypes.c_long
+        cf = ctypes.CDLL(ctypes.util.find_library("CoreFoundation"))
+        ax = ctypes.CDLL(ctypes.util.find_library("ApplicationServices"))
+        for name, result, arguments in (
+                ("CFStringCreateWithCString", pointer, [pointer, ctypes.c_char_p, ctypes.c_uint32]),
+                ("CFStringGetLength", c_long, [pointer]),
+                ("CFStringGetCString", ctypes.c_bool, [pointer, ctypes.c_char_p, c_long, ctypes.c_uint32]),
+                ("CFGetTypeID", ctypes.c_ulong, [pointer]),
+                ("CFStringGetTypeID", ctypes.c_ulong, []),
+                ("CFArrayGetTypeID", ctypes.c_ulong, []),
+                ("CFURLGetTypeID", ctypes.c_ulong, []),
+                ("CFURLGetString", pointer, [pointer]),
+                ("CFArrayGetCount", c_long, [pointer]),
+                ("CFArrayGetValueAtIndex", pointer, [pointer, c_long]),
+                ("CFRelease", None, [pointer])):
+            function = getattr(cf, name)
+            function.restype, function.argtypes = result, arguments
+        for name, result, arguments in (
+                ("AXIsProcessTrusted", ctypes.c_bool, []),
+                ("AXUIElementCreateApplication", pointer, [ctypes.c_int]),
+                ("AXUIElementSetMessagingTimeout", ctypes.c_int, [pointer, ctypes.c_float]),
+                ("AXUIElementCopyAttributeValue", ctypes.c_int, [pointer, pointer, ctypes.POINTER(pointer)]),
+                ("AXUIElementSetAttributeValue", ctypes.c_int, [pointer, pointer, pointer]),
+                ("AXUIElementPerformAction", ctypes.c_int, [pointer, pointer]),
+                ("AXValueGetValue", ctypes.c_bool, [pointer, ctypes.c_uint32, pointer]),
+                ("CGEventCreateKeyboardEvent", pointer, [pointer, ctypes.c_uint16, ctypes.c_bool]),
+                ("CGEventPostToPid", None, [ctypes.c_int, pointer])):
+            function = getattr(ax, name)
+            function.restype, function.argtypes = result, arguments
+        self.cf, self.ax = cf, ax
+
+    def _string(self, text):
+        return self.cf.CFStringCreateWithCString(None, text.encode(), 0x08000100)
+
+    def _name(self, text):
+        if text not in self.names:
+            self.names[text] = self._string(text)
+        return self.names[text]
+
+    def _copy(self, element, attribute):
+        out = ctypes.c_void_p()
+        if self.ax.AXUIElementCopyAttributeValue(element, self._name(attribute), ctypes.byref(out)) or not out.value:
+            return None
+        self.owned.append(out.value)
+        return out.value
+
+    def _text(self, ref):
+        if not ref:
+            return ""
+        kind = self.cf.CFGetTypeID(ref)
+        if kind == self.cf.CFURLGetTypeID():
+            ref, kind = self.cf.CFURLGetString(ref), self.cf.CFStringGetTypeID()
+        if not ref or kind != self.cf.CFStringGetTypeID():
+            return ""
+        size = self.cf.CFStringGetLength(ref) * 4 + 1
+        buffer = ctypes.create_string_buffer(size)
+        if not self.cf.CFStringGetCString(ref, buffer, size, 0x08000100):
+            return ""
+        return buffer.value.decode("utf-8", "replace")
+
+    def _span(self, element):
+        ref = self._copy(element, "AXFrame")
+        frame = (ctypes.c_double * 4)()
+        if not ref or not self.ax.AXValueGetValue(ref, 3, ctypes.byref(frame)):
+            return ""
+        return "%g,%g" % (frame[1], frame[1] + frame[3])
+
+    def _release(self):
+        for ref in self.owned:
+            self.cf.CFRelease(ref)
+        self.owned = []
+
+    def _find(self):
+        out = subprocess.run(["lsappinfo", "info", "-only", "pid", self.bundle],
+                             capture_output=True, text=True, timeout=10, check=False).stdout
+        digits = "".join(c for c in out.partition("=")[2] if c.isdigit())
+        return int(digits) if digits else None
+
+    def prepare(self):
+        """Check the Mac can be used and Muse is running. True if it had to be
+        started, so the caller knows to allow it time to load."""
+        self._load()
+        if not self.ax.AXIsProcessTrusted():
+            raise NotSent("the app running this (your terminal or coding app) needs Accessibility permission: "
+                          "System Settings, Privacy & Security, Accessibility")
+        state = subprocess.run(["ioreg", "-n", "Root", "-d1"], capture_output=True, text=True,
+                               timeout=10, check=False).stdout
+        state = state.replace(" ", "")
+        if '"CGSSessionScreenIsLocked"=Yes' in state or '"IOConsoleLocked"=Yes' in state:
+            raise NotSent("the Mac is locked; unlock it and try again")
+        pid, started = self._find(), False
+        if pid is None:
+            self.reopen()
+            started = True
+            for _ in range(40):
+                time.sleep(0.5)
+                pid = self._find()
+                if pid is not None:
+                    break
+            if pid is None:
+                raise NotSent("the Muse app is not installed or did not start")
+        if pid != self.pid:
+            self._release()
+            self.pid = pid
+            self.app = self.ax.AXUIElementCreateApplication(pid)
+            self.ax.AXUIElementSetMessagingTimeout(self.app, 5.0)
+        return started
+
+    def reopen(self):
+        # -g: opened behind whatever the person is doing.
+        subprocess.run(["open", "-g", "-b", self.bundle], capture_output=True, timeout=20, check=False)
+
+    def tree(self):
+        if self.app is None:
+            self.prepare()
+        self._release()
+        count = [0]
+
+        def read(element, depth):
+            role = self._text(self._copy(element, "AXRole"))
+            node = Node(role, self._text(self._copy(element, "AXSubrole")),
+                        self._text(self._copy(element, "AXDescription")),
+                        self._text(self._copy(element, "AXTitle")),
+                        self._text(self._copy(element, "AXValue")),
+                        self._text(self._copy(element, "AXURL")) if role == "AXLink" else "",
+                        self._span(element) if role in ("AXStaticText", "AXLink") else "", element)
+            count[0] += 1
+            if role == "AXMenuBar" or depth > 80 or count[0] > 20000:
+                return node
+            array = self._copy(element, "AXChildren")
+            if array and self.cf.CFGetTypeID(array) == self.cf.CFArrayGetTypeID():
+                for index in range(self.cf.CFArrayGetCount(array)):
+                    node.children.append(read(self.cf.CFArrayGetValueAtIndex(array, index), depth + 1))
+            return node
+
+        return read(self.app, 0)
+
+    def press(self, node):
+        error = self.ax.AXUIElementPerformAction(node.ref, self._name("AXPress"))
+        if error:
+            raise MuseError("Muse did not accept the press on %s (error %d)" % (node.label, error))
+
+    def set_value(self, node, text):
+        value = self._string(text)
+        try:
+            error = self.ax.AXUIElementSetAttributeValue(node.ref, self._name("AXValue"), value)
+        finally:
+            self.cf.CFRelease(value)
+        if error:
+            raise MuseError("Muse did not accept text in its message box (error %d)" % error)
+
+    def focus(self, node):
+        true = ctypes.c_void_p.in_dll(self.cf, "kCFBooleanTrue")
+        self.ax.AXUIElementSetAttributeValue(node.ref, self._name("AXFocused"), true)
+
+    def has_focus(self, node):
+        value = self._copy(node.ref, "AXFocused")
+        return bool(value) and value == ctypes.c_void_p.in_dll(self.cf, "kCFBooleanTrue").value
+
+    def press_return(self):
+        # Posted to the Muse process alone. The app in front never sees it.
+        for down in (True, False):
+            event = self.ax.CGEventCreateKeyboardEvent(None, 36, down)
+            self.ax.CGEventPostToPid(self.pid, event)
+            self.cf.CFRelease(event)
+            time.sleep(0.05)
+
+    def in_use(self):
+        front = subprocess.run(["lsappinfo", "front"], capture_output=True, text=True, timeout=10, check=False).stdout
+        info = subprocess.run(["lsappinfo", "info", "-only", "bundleid", front.strip()],
+                              capture_output=True, text=True, timeout=10, check=False).stdout
+        if self.bundle not in info:
+            return False
+        idle = subprocess.run(["ioreg", "-c", "IOHIDSystem"], capture_output=True, text=True,
+                              timeout=10, check=False).stdout
+        for line in idle.splitlines():
+            if "HIDIdleTime" in line:
+                digits = "".join(c for c in line.rpartition("=")[2] if c.isdigit())
+                return bool(digits) and int(digits) / 1e9 < IN_USE_SECONDS
+        return True

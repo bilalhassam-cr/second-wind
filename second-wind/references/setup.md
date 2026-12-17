@@ -444,6 +444,26 @@ use `grok` and `cursor-agent`, never `agent`.
 
 Covered once, in the README. Read it before installing.
 
+## Muse (experimental)
+
+Muse needs a Mac with the Muse desktop app installed and signed in. Nothing is
+installed and no key is created. The app that runs Second Wind (the terminal or
+the coding app) needs Accessibility permission, in System Settings, Privacy &
+Security, Accessibility; the first run says so if it is missing. Ask the user
+for the assistant's name exactly as the app shows it, then:
+
+```bash
+python3 "$SW/scripts/second_wind.py" muse setup --account muse --assistant "Juniper" --label "Muse"
+python3 "$SW/scripts/second_wind.py" status muse
+```
+
+Setup reads the window and writes the account only if that assistant is on the
+screen. It sends nothing. The assistant acts as the user through whatever the
+user has connected to it; show any message you composed to the user before
+sending it and delegate only the authorised task. Review restrictions cannot be
+enforced on it. The Mac must be unlocked and the user signed in to it, so this
+does not run from a scheduled job.
+
 ## Grok Bot (experimental)
 
 Create a Cursor user API key in the Cursor dashboard. Store it in an environment

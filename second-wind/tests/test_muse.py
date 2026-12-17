@@ -1,0 +1,503 @@
+"""The Muse window bridge, against a stand-in for the app. No Muse, no Mac."""
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
+sys.path.insert(0, str(SCRIPTS))
+import muse
+import muse_window as mw
+import second_wind as sw
+
+FIXTURE = Path(__file__).parent / 'fixtures' / 'muse' / 'muse-17.1-side-chat.txt'
+
+
+def node(role, desc='', title='', value='', sub='', ref=None, children=()):
+    made = mw.Node(role, sub, desc, title, value, '', '', ref)
+    made.children = list(children)
+    return made
+
+
+class FakeApp:
+    """Keeps chats the way the app does and draws the tree the app draws."""
+
+    def __init__(self):
+        self.chats = [{'name': '', 'messages': [('assistant', 'Earlier talk.')]},
+                      {'name': 'Boat repair', 'messages': [('user', 'old'), ('assistant', 'older')]}]
+        self.current, self.draft, self.busy = 0, '', False
+        self.plan = ['busy', ('say', 'PONG'), 'idle']
+        self.pending, self.actions = [], []
+        self.used = self.approval = False
+        self.accept_text = self.focus_works = True
+        self.dialog, self.focused, self.assistant = None, None, 'Juniper'
+        self.unread_note = self.closed = False
+        self.allow_word = 'Allow for this task'
+
+    # what the bridge may call
+    def prepare(self):
+        return False
+
+    def in_use(self):
+        return self.used
+
+    def reopen(self):
+        self.actions.append(('reopen', ''))
+        self.closed = False
+
+    def press(self, pressed):
+        self.actions.append(('press', pressed.label))
+        if pressed.label == 'New side chat':
+            self.chats.append({'name': '', 'messages': []})
+            self.current, self.draft = len(self.chats) - 1, ''
+        elif pressed.label.startswith('Main chat'):
+            self.current = 0
+        elif pressed.label == 'Send' and self.draft:
+            chat = self.chats[self.current]
+            chat['messages'].append(('user', self.draft))
+            if self.current and not chat['name']:
+                chat['name'] = 'Job %d' % self.current
+            self.draft, self.pending = '', list(self.plan)
+
+    def set_value(self, target, text):
+        self.actions.append(('type', text))
+        if self.accept_text:
+            self.draft = text
+
+    def focus(self, row):
+        self.actions.append(('focus', row.title))
+        if self.focus_works:
+            self.focused = row.ref
+
+    def has_focus(self, row):
+        return row.ref == self.focused
+
+    def press_return(self):
+        self.actions.append(('return', self.focused))
+        if self.focused is not None:
+            self.current = self.focused
+
+    # the screen
+    def tree(self):
+        if self.closed:
+            return node('AXApplication', title='Muse', children=[node('AXMenuBar')])
+        if self.pending:
+            step = self.pending.pop(0)
+            if step == 'busy':
+                self.busy = True
+            elif step == 'idle':
+                self.busy = False
+            elif step == 'approval':
+                self.approval = True
+            elif step == 'panel':
+                # The newer form: a panel beside the chat, which also takes
+                # the window back to the main chat and hides the name.
+                self.approval, self.allow_word, self.current, self.panel = True, 'Allow', 0, True
+            elif step == 'leave':
+                self.current = 0
+            else:
+                self.sender['messages'].append(('assistant', step[1]))
+        chat = self.chats[self.current]
+        rows = [node('AXButton', title='Main chat' + (' Unread updates' if self.unread_note else '')),
+                node('AXHeading', title='Side chats', children=[node('AXButton', title='Side chats')]),
+                node('AXButton', desc='New side chat', title='New side chat')]
+        for index, other in enumerate(self.chats[1:], 1):
+            if other['name']:
+                rows.append(node('AXButton', title=other['name'] + (' Unread updates 1m' if self.unread_note else ''),
+                                 ref=index))
+        drawn = []
+        for who, text in chat['messages']:
+            if who == 'user':
+                drawn.append(node('AXGroup', children=[node('AXStaticText', value='You:'),
+                                                       node('AXGroup', children=[node('AXStaticText', value=text)])]))
+            else:
+                drawn.append(node('AXGroup', children=[node('AXGroup', children=[node('AXGroup', children=[
+                    node('AXStaticText', value=text)])])]))
+        if self.approval:
+            drawn.append(node('AXGroup', children=[node('AXGroup', children=[
+                node('AXStaticText', value='May I write the file?'),
+                node('AXButton', title=self.allow_word), node('AXButton', title='Always allow'),
+                node('AXButton', title='Deny')])]))
+        label = 'Message in ' + chat['name'] if self.current and chat['name'] else 'Message'
+        foot = [node('AXTextArea', desc=label, title=label, value=self.draft)]
+        if not getattr(self, 'panel', False):
+            foot.append(node('AXButton', desc=self.assistant, title=self.assistant))
+        if self.draft:
+            foot.append(node('AXButton', desc='Send', title='Send'))
+        if self.busy:
+            foot.append(node('AXButton', desc='Stop', title='Stop'))
+        page = [node('AXGroup', desc='Side chats', children=rows),
+                node('AXGroup', desc='Chat thread', children=[node('AXGroup', desc='Chat messages', children=drawn)]),
+                node('AXGroup', children=foot)]
+        if self.dialog:
+            page.append(node('AXGroup', desc=self.dialog, sub='AXApplicationDialog'))
+        return node('AXApplication', title='Muse', children=[node('AXWindow', children=[
+            node('AXWebArea', desc='Page', children=page)])])
+
+    @property
+    def sender(self):
+        return next(chat for chat in reversed(self.chats) if any(who == 'user' for who, _ in chat['messages'][-9:])
+                    and chat is not self.chats[1])
+
+
+class Clock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        self.now += 0.25
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+def window(app, assistant='Juniper'):
+    clock = Clock()
+    return mw.Window(assistant, backend=app, sleep=clock.sleep, clock=clock)
+
+
+class ScreenTests(unittest.TestCase):
+    def setUp(self):
+        self.root = mw.tree_from_text(FIXTURE.read_text())
+        self.screen = mw.read_screen(self.root)
+
+    def test_messages_are_read_in_order_with_who_said_them(self):
+        self.assertEqual([who for who, _ in self.screen.messages],
+                         ['user', 'assistant', 'user', 'assistant', 'assistant'])
+        self.assertEqual(self.screen.messages[0][1], 'What should go in the north bed?')
+        self.assertEqual(self.screen.messages[1][1], 'Start with **broad beans**.\n\nThey cope with shade.')
+        self.assertEqual(self.screen.messages[2][1], '[second-wind 0a1b2c3d]\nList two jobs for March, '
+                         'then show the command at https://example.com/sow.')
+
+    def test_a_drawn_reply_keeps_its_list_code_link_and_offered_options(self):
+        self.assertEqual(self.screen.messages[3][1], '\n\n'.join([
+            'Two jobs, both quick, and a [sowing guide](https://example.com/guide).',
+            '1. Dig the north bed\n2. Sow broad beans\n   - two rows',
+            '```\nsow --bed north\n```',
+            'FIRST\nSECOND',
+            'Options offered: Plan April as well | Leave it there']))
+        self.assertEqual(self.screen.messages[4][1], '[sowing guide example.com](https://example.com/guide)')
+
+    def test_times_the_audio_player_and_message_controls_are_not_messages(self):
+        said = ' '.join(text for _, text in self.screen.messages)
+        for absent in ('3 Mar', '9:34', '0:00', 'Copy response', 'React', 'Copy code'):
+            self.assertNotIn(absent, said)
+
+    def test_the_chat_name_rows_and_controls_are_found(self):
+        self.assertTrue(self.screen.ok)
+        self.assertEqual(self.screen.chat, 'Garden plan for spring')
+        self.assertEqual(self.screen.main_chat.title, 'Main chat Unread updates')
+        self.assertIn('Juniper', self.screen.names)
+        self.assertFalse(self.screen.busy or self.screen.approval or self.screen.draft)
+        self.assertIsNone(self.screen.send)
+        # A name that begins another name is still told apart.
+        self.assertEqual(self.screen.row('Garden plan').title, 'Garden plan')
+        self.assertTrue(self.screen.row('Garden plan for spring').title.startswith('Garden plan for spring Unread'))
+        self.assertIsNone(self.screen.row('Garden'))
+        self.assertIsNone(self.screen.row('Main chat'))
+
+    def test_replies_are_those_after_the_tagged_message(self):
+        self.assertEqual(len(mw.replies_after(self.screen.messages, 'second-wind 0a1b2c3d')), 2)
+        self.assertIsNone(mw.replies_after(self.screen.messages, 'second-wind ffffffff'))
+
+    def test_a_dialog_a_missing_page_and_another_page_are_not_the_chat(self):
+        dialog = mw.tree_from_text(FIXTURE.read_text())
+        dialog.children[0].children.append(node('AXGroup', desc='clip.mp4', sub='AXApplicationDialog'))
+        self.assertIn('a dialog is open in Muse: clip.mp4', mw.read_screen(dialog).reason)
+        sheet = mw.tree_from_text(FIXTURE.read_text())
+        sheet.children[0].children.append(node('AXSheet'))
+        self.assertFalse(mw.read_screen(sheet).ok)
+        self.assertIn('no page', mw.read_screen(node('AXApplication', children=[node('AXWindow')])).reason)
+        signin = node('AXApplication', children=[node('AXWebArea', children=[
+            node('AXHeading', title='Welcome back'), node('AXButton', title='Continue')])])
+        reason = mw.read_screen(signin).reason
+        self.assertIn('not showing the chat', reason)
+        self.assertIn('Welcome back, Continue', reason)
+
+    def test_the_tree_survives_being_written_and_read(self):
+        again = mw.tree_from_text(mw.tree_to_text(self.root))
+        self.assertEqual(mw.read_screen(again).messages, self.screen.messages)
+        odd = node('AXStaticText', value='a|b\\c\nd')
+        self.assertEqual(mw.tree_from_text(mw.tree_to_text(odd)).value, 'a|b\\c\nd')
+
+    def test_the_report_form_holds_nothing_that_was_said_or_named(self):
+        report = mw.tree_to_text(self.root, redact=True)
+        for private in ('north bed', 'broad beans', 'Garden plan', 'Boat repair', 'example.com', 'sow --bed',
+                        'Juniper', 'Plan April', 'Phone channel'):
+            self.assertNotIn(private, report)
+        for kept in ('New side chat', 'Chat messages', 'AXTextArea', 'Copy code'):
+            self.assertIn(kept, report)
+
+
+class WindowTests(unittest.TestCase):
+    def setUp(self):
+        self.app = FakeApp()
+        self.window = window(self.app)
+
+    def test_send_opens_a_side_chat_and_presses_send_only_once_the_text_is_in_the_box(self):
+        marks = []
+        self.window.send('[second-wind aa]\nhello', 'second-wind aa', sending=lambda: marks.append(list(self.app.actions)))
+        self.assertEqual(self.app.actions, [('press', 'New side chat'), ('type', '[second-wind aa]\nhello'),
+                                            ('press', 'Send')])
+        self.assertEqual(marks, [self.app.actions[:2]])
+        self.assertEqual(self.app.chats[0]['messages'], [('assistant', 'Earlier talk.')])
+        texts, state = self.window.collect('second-wind aa', 0, self.window.clock() + 600)
+        self.assertEqual((texts, state), (['PONG'], 'settled'))
+        self.assertEqual(self.window.title, 'Job 2')
+        self.window.restore()
+        self.assertEqual(self.app.current, 0)
+
+    def test_a_closed_window_is_asked_for_again_before_anything_else(self):
+        self.app.closed = True
+        self.window.send('[second-wind aa] x', 'second-wind aa')
+        self.assertEqual(self.app.actions[:2], [('reopen', ''), ('press', 'New side chat')])
+
+    def test_main_chat_mode_sends_in_the_main_chat(self):
+        self.app.current = 1
+        self.window.send('[second-wind aa] hi', 'second-wind aa', main=True)
+        self.assertEqual(self.app.chats[0]['messages'][-1], ('user', '[second-wind aa] hi'))
+        self.window.collect('second-wind aa', 0, self.window.clock() + 600)
+        self.window.restore()
+        self.assertEqual(self.app.current, 1)
+        self.assertIn(('return', 1), self.app.actions)
+
+    def test_nothing_is_touched_while_a_draft_sits_in_the_box(self):
+        self.app.draft = 'half a thought'
+        with self.assertRaises(mw.NotSent) as caught:
+            self.window.send('x', 'second-wind aa')
+        self.assertIn('unsent draft', str(caught.exception))
+        self.assertEqual(self.app.actions, [])
+        self.assertEqual(self.app.draft, 'half a thought')
+
+    def test_nothing_is_touched_while_the_person_is_using_muse(self):
+        self.app.used = True
+        with self.assertRaises(mw.NotSent) as caught:
+            self.window.send('x', 'second-wind aa')
+        self.assertIn('in use', str(caught.exception))
+        self.assertEqual(self.app.actions, [])
+
+    def test_another_assistant_on_screen_is_refused(self):
+        self.app.assistant = 'Someone else'
+        with self.assertRaises(mw.NotSent):
+            self.window.send('x', 'second-wind aa')
+        self.assertEqual(self.app.actions, [])
+
+    def test_a_dialog_stops_it_before_anything_is_pressed(self):
+        self.app.dialog = 'Update available'
+        with self.assertRaises(mw.NotSent) as caught:
+            self.window.send('x', 'second-wind aa')
+        self.assertIn('UNRECOGNISED SCREEN: a dialog is open in Muse: Update available', str(caught.exception))
+        self.assertEqual(self.app.actions, [])
+
+    def test_send_is_never_pressed_when_the_box_does_not_hold_the_text(self):
+        self.app.accept_text = False
+        with self.assertRaises(mw.NotSent):
+            self.window.send('x', 'second-wind aa')
+        self.assertNotIn(('press', 'Send'), self.app.actions)
+        self.assertEqual(self.app.actions[-1], ('type', ''))
+
+    def test_an_approval_card_is_reported_and_never_pressed(self):
+        self.app.plan = ['busy', ('say', 'I need to write a file.'), 'approval']
+        self.window.send('[second-wind aa] x', 'second-wind aa')
+        texts, state = self.window.collect('second-wind aa', 0, self.window.clock() + 600)
+        self.assertEqual(state, 'approval')
+        self.assertIn('I need to write a file.', texts[0])
+        self.assertFalse([action for action in self.app.actions if 'llow' in str(action[1]) or action[1] == 'Deny'])
+
+    def test_the_approval_panel_is_seen_though_it_moves_the_window_and_blocks_a_new_send(self):
+        self.app.plan = ['busy', ('say', 'Writing it now.'), 'idle', 'panel']
+        self.window.send('[second-wind aa] x', 'second-wind aa')
+        texts, state = self.window.collect('second-wind aa', 0, self.window.clock() + 600)
+        self.assertEqual((texts, state), (['Writing it now.'], 'approval'))
+        sent = len(self.app.actions)
+        with self.assertRaises(mw.NotSent) as caught:
+            window(self.app).send('y', 'second-wind bb')
+        self.assertIn('waiting for your approval', str(caught.exception))
+        self.assertEqual(len(self.app.actions), sent)
+
+    def test_an_interim_line_is_not_taken_for_the_whole_reply(self):
+        self.app.plan = ['busy', ('say', 'On it.'), 'idle', 'idle', 'idle', 'busy', ('say', 'Done.'), 'idle']
+        self.window.send('[second-wind aa] x', 'second-wind aa')
+        self.assertEqual(self.window.collect('second-wind aa', 0, self.window.clock() + 600),
+                         (['On it.', 'Done.'], 'settled'))
+
+    def test_a_chat_moved_away_from_is_reported_not_misread(self):
+        self.app.plan = ['busy', 'leave']
+        self.window.send('[second-wind aa] x', 'second-wind aa')
+        self.assertEqual(self.window.collect('second-wind aa', 0, self.window.clock() + 600), ([], 'moved'))
+
+    def test_a_reply_that_never_comes_ends_as_waiting_at_the_deadline(self):
+        self.app.plan = ['busy']
+        self.window.send('[second-wind aa] x', 'second-wind aa')
+        self.assertEqual(self.window.collect('second-wind aa', 0, self.window.clock() + 30), ([], 'waiting'))
+
+    def test_an_assistant_that_works_and_says_nothing_is_settled_with_no_text(self):
+        self.app.plan = ['busy', 'busy', 'idle']
+        self.window.send('[second-wind aa] x', 'second-wind aa')
+        self.assertEqual(self.window.collect('second-wind aa', 0, self.window.clock() + 600), ([], 'settled'))
+
+    def test_a_side_chat_opens_on_return_only_while_its_row_has_the_focus(self):
+        self.window.show('Boat repair')
+        self.assertEqual(self.app.actions, [('focus', 'Boat repair'), ('return', 1)])
+        self.assertEqual(self.app.current, 1)
+        self.app.current, self.app.focused, self.app.focus_works = 0, None, False
+        del self.app.actions[:]
+        with self.assertRaises(mw.MuseError):
+            self.window.show('Boat repair')
+        self.assertEqual(self.app.actions, [('focus', 'Boat repair')])
+        with self.assertRaises(mw.MuseError):
+            self.window.show('No such chat')
+
+    def test_the_job_chat_is_found_again_by_its_name_and_checked_by_its_tag(self):
+        self.window.send('[second-wind aa] x', 'second-wind aa')
+        self.window.collect('second-wind aa', 0, self.window.clock() + 600)
+        self.window.restore()
+        later = window(self.app)
+        self.app.unread_note = True
+        later.open_job('Job 2', 'second-wind aa')
+        self.assertEqual(self.app.current, 2)
+        self.assertEqual(later.collect('second-wind aa', 1, later.clock() + 30, patience=0), ([], 'settled'))
+        later.restore()
+        self.assertEqual(self.app.current, 0)
+        with self.assertRaises(mw.MuseError):
+            window(self.app).open_job('Gone', 'second-wind zz')
+
+
+class RunnerTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.home = self.root / 'state'
+        self.home.mkdir()
+        self.work = self.root / 'work'
+        self.work.mkdir()
+        (self.home / 'config.json').write_text(json.dumps({'version': 4, 'accounts': {
+            'muse': {'kind': 'muse', 'label': 'Muse', 'assistant': 'Juniper'},
+            'other': {'kind': 'grok', 'label': 'Other'}}}))
+        self.prompt = self.root / 'prompt.txt'
+        self.prompt.write_text('Say PONG.\n')
+        self.app = FakeApp()
+        # One process runs every command here, so the records need more than
+        # the second and the process number to tell them apart.
+        real, count = sw.exchange_path, iter(range(1000))
+        patches = (mock.patch.object(sw, 'exchange_path', lambda config, name, workspace: (
+                       lambda made: made.with_name('%s-%d.md' % (made.stem, next(count))))(real(config, name, workspace))),
+                   mock.patch.dict(os.environ, {'SW_HOME': str(self.home)}),
+                   mock.patch.object(muse, 'open_window', lambda profile: window(self.app, profile.get('assistant'))))
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def cli(self, *arguments):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, 'argv', ['second-wind', *arguments]), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = sw.main()
+        return code, out.getvalue(), err.getvalue()
+
+    def run_job(self, *extra):
+        return self.cli('run', 'muse', '--prompt-file', str(self.prompt), '--workspace', str(self.work), *extra)
+
+    def state(self):
+        return json.loads(next(self.home.glob('muse-*.json')).read_text())
+
+    def test_a_run_returns_the_reply_and_records_the_exchange(self):
+        code, out, err = self.run_job('--review')
+        self.assertEqual((code, out), (0, 'PONG\n'))
+        sent = self.app.chats[2]['messages'][0][1]
+        self.assertRegex(sent, r'^\[second-wind [0-9a-f]{8}\]\nReport only\. Do not send')
+        self.assertTrue(sent.endswith('Say PONG.\n'))
+        self.assertEqual(self.app.current, 0)
+        state = self.state()
+        self.assertEqual((state['open'], state['seen'], state['unread'], state['title']), (False, 1, [], 'Job 2'))
+        row = json.loads(next((self.home / 'log').glob('*.jsonl')).read_text().splitlines()[-1])
+        self.assertEqual((row['worker'], row['exit'], row['mode']), ('muse', 0, 'review'))
+        record = Path(row['exchange']).read_text()
+        self.assertIn('no credential is read', record)
+        self.assertIn('## Reply\n\nPONG', record)
+
+    def test_work_mode_carries_no_report_only_line(self):
+        self.assertEqual(self.run_job('--work')[0], 0)
+        self.assertNotIn('Report only', self.app.chats[2]['messages'][0][1])
+
+    def test_a_draft_in_the_box_means_nothing_sent(self):
+        self.app.draft = 'mine'
+        code, out, err = self.run_job('--review')
+        self.assertEqual(code, 2)
+        self.assertIn('Nothing sent.', err)
+        self.assertEqual(self.app.actions, [])
+        self.assertEqual(self.run_job('--review')[0], 2)
+
+    def test_a_slow_reply_is_collected_by_check_and_never_resent(self):
+        self.app.plan = ['busy']
+        code, out, err = self.run_job('--review', '--timeout', '20')
+        self.assertEqual((code, out), (124, ''))
+        self.assertIn('Collect with check; never resend.', err)
+        self.assertTrue(self.state()['open'])
+        code, out, err = self.run_job('--review')
+        self.assertEqual(code, 2)
+        self.assertIn('run check first', err)
+        self.assertEqual(sum(1 for action in self.app.actions if action == ('press', 'Send')), 1)
+        self.app.pending = [('say', 'Late answer.'), 'idle']
+        code, out, err = self.cli('muse', 'check', '--wait', '60')
+        self.assertEqual((code, out), (0, 'Late answer.\n'))
+        self.assertFalse(self.state()['open'])
+        self.assertEqual(self.app.current, 0)
+        code, out, err = self.cli('muse', 'check', '--wait', '10')
+        self.assertEqual((code, out), (0, 'no new replies; the assistant is idle\n'))
+
+    def test_an_approval_card_ends_the_run_and_says_who_must_act(self):
+        self.app.plan = ['busy', ('say', 'I need to write a file.'), 'approval']
+        code, out, err = self.run_job('--work')
+        self.assertEqual(code, 124)
+        self.assertIn('I need to write a file.', out)
+        self.assertIn('waiting for your approval', err)
+        self.assertFalse([action for action in self.app.actions if action[1] in ('Allow for this task', 'Always allow', 'Deny')])
+        self.assertEqual(self.cli('muse', 'check', '--wait', '5')[0], 124)
+        self.assertEqual(self.run_job('--work')[0], 2)
+        pressed = len(self.app.actions)
+        self.assertEqual(self.cli('muse', 'drop')[0], 0)
+        self.assertEqual(len(self.app.actions), pressed)
+        self.app.approval, self.app.plan = False, ['busy', ('say', 'Fresh.'), 'idle']
+        self.assertEqual(self.run_job('--work')[:2], (0, 'Fresh.\n'))
+
+    def test_a_finished_assistant_that_said_nothing_is_exit_4(self):
+        self.app.plan = ['busy', 'idle']
+        code, out, err = self.run_job('--review')
+        self.assertEqual(code, 4)
+        self.assertIn('finished without replying', err)
+
+    def test_status_read_and_the_flags_muse_does_not_take(self):
+        code, out, err = self.cli('status', 'muse')
+        self.assertEqual(code, 0)
+        self.assertIn('READY', out)
+        code, out, err = self.cli('muse', 'read', '--last', '1')
+        self.assertEqual((code, out), (0, 'assistant: Earlier talk.\n\n'))
+        self.assertEqual(self.run_job('--review', '--model', 'x')[0], 2)
+        code, out, err = self.cli('run', 'other', '--prompt-file', str(self.prompt), '--workspace', str(self.work),
+                                  '--review', '--main-chat')
+        self.assertEqual(code, 2)
+        self.assertIn('--main-chat is only available for Muse', err)
+        self.app.assistant = 'Someone else'
+        self.assertEqual(self.cli('status', 'muse')[0], 3)
+
+    def test_setup_writes_the_account_only_when_the_window_agrees(self):
+        self.app.assistant = 'Rowan'
+        code, out, err = self.cli('muse', 'setup', '--account', 'second', '--assistant', 'Hazel')
+        self.assertEqual(code, 2)
+        self.assertNotIn('second', json.loads((self.home / 'config.json').read_text())['accounts'])
+        code, out, err = self.cli('muse', 'setup', '--account', 'second', '--assistant', 'Rowan')
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads((self.home / 'config.json').read_text())['accounts']['second'],
+                         {'kind': 'muse', 'label': 'Muse', 'assistant': 'Rowan'})
+
+
+if __name__ == '__main__':
+    unittest.main()

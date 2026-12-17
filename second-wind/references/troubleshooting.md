@@ -397,6 +397,29 @@ because editing those files while a client is running risks corrupting them.
 
 Your accounts, their logins and their own settings are untouched throughout.
 
+## Muse
+
+- **UNRECOGNISED SCREEN:** the window is showing a dialog, a preview, a sign-in
+  or some other page, and the line says which. Nothing was pressed. Close it in
+  Muse and run again. For a screen that looks like the ordinary chat, attach
+  the output of `muse ACCOUNT screen` to a report: it holds the layout and none
+  of the conversation.
+- **Accessibility permission:** grant it to the app that runs Second Wind, in
+  System Settings, Privacy & Security, Accessibility, then run again.
+- **In use, or an unsent draft:** nothing was sent, so that the user's own
+  typing is not sent to the wrong chat. Run again when Muse is free.
+- **Waiting for your approval:** the assistant asked the user for permission.
+  The bridge never answers that. The user allows or denies it in Muse, then
+  `muse ACCOUNT check --wait 30` collects the reply. To give the job up
+  instead, `muse ACCOUNT drop` closes it here and touches nothing in Muse.
+- **Exit 124:** delivered, and the assistant may still be working. Use `check`
+  for the rest; never resend the task. Replies already collected do not
+  reappear. A new run is refused until the open one has been checked.
+- **The side chat is not listed:** it was renamed, archived or deleted in the
+  app. Open it there if it still exists, then check again.
+- **Flattened formatting:** a reply is read as the app draws it. Lists, code
+  blocks, links and line breaks are kept; bold and italics are not.
+
 ## Grok Bot
 
 - **404:** Cursor may have withdrawn the undocumented routes. Stop and report

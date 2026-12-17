@@ -13,6 +13,8 @@ govern the repo.
   account. Grok Bot is the exception: it has no client to run and uses Cursor's
   API with the user's own Cursor API key, created by the user, never a session
   or OAuth token. One account per key, with no relay or multiplexing.
+  Muse has no client either: its official app is driven through its own window
+  by the macOS Accessibility interface, with the app's one sign-in.
   Do not add token multiplexing, proxying or anything that presents one
   endpoint spending several subscriptions. That is the architecture that draws
   enforcement, and it would make the tool unpublishable.
@@ -121,6 +123,31 @@ Do not "simplify" these away; each cost real debugging time.
   reader matches that wording and reports it, and the Claude reader presses
   Right only while nothing of the Usage tab is on screen: Right from a tab
   still loading moved it on to Config and Status.
+
+- Muse draws a message near the visible part of the chat in full, as nested
+  groups with no word for who said it except "You:" on the user's, and one far
+  above it as a single line beginning "User message: " or "Assistant message: ".
+  Both forms are read. A time, a notice and the audio player are not messages.
+- A Muse side chat's row in the side list does nothing when pressed. It opens
+  on Return while it holds the keyboard focus, and Return is posted to the Muse
+  process alone, only after the row itself reports the focus and the message
+  box is empty. "Main chat" does open on a press.
+- Muse adds notes to a name in its side list: "Unread updates", an age such as
+  "1m" and "More thread actions". "Main chat" takes them too, and for an hour
+  on 17 December 2026 the chat read as an unknown screen because of it.
+- Never ask a Muse row for its menu. It offers Rename, Archive and Delete, the
+  rest of the page goes dark to a reader while it is open, and only Escape
+  closes it.
+- The Muse message box changes its label to "Message in <chat name>" once a
+  side chat has a name. That label is also how the open chat is known.
+- Two pieces of Muse text with no space between them are a line break only when
+  the second starts below the bottom of the first. Beside it, it is a change of
+  style, as in a bold word.
+- Muse with its window closed still runs and reads as an app with no window.
+  `open -g` brings the window back behind other apps, in the state it was
+  closed in, which can be a preview dialog. A dialog is reported, never closed.
+- The Accessibility reader copies every value it reads. A two-hour wait reads
+  the window thousands of times, so each reading releases the one before it.
 
 - agy's `-p` takes the prompt as its value; `-p=-` sends a literal dash. With
   stdin not a terminal and no `-p`, agy reads the prompt from stdin.

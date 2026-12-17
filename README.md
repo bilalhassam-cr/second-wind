@@ -6,7 +6,8 @@ Get an independent review, delegate a task, or hand work to another account
 directly from Claude Code or Codex. Second Wind runs Claude Code, Codex, Grok
 Build, Cursor Agent and Google's Antigravity CLI for Gemini through their
 official clients, with one named destination per call and a record of what
-happened. It can also hand tasks to persistent Grok Bot agents (experimental).
+happened. It can also hand tasks to persistent Grok Bot agents and to the
+assistant in the Muse desktop app (both experimental).
 
 **Works in Claude Code and Codex.** Both harnesses load the same `second-wind`
 skill, use the same runner and account configuration, and write to one delegation
@@ -239,6 +240,38 @@ has used, such as a separate Argon week, in the note beneath.
 Verified live on macOS on 27 and 28 October 2026 with two Google accounts side
 by side: status, a review on each, a work-mode write, the usage panel and both
 of its refreshes, and an hourly sign-in renewal with no keychain prompt.
+
+## Muse (experimental)
+
+Muse is an **experimental** destination for the assistant in Meta's Muse
+desktop app, on a Mac. Muse has no command-line client for its personal
+assistant and no key of your own to call it with, so Second Wind reads and
+operates the official app's own window through the macOS Accessibility
+interface, the one a screen reader uses. It reads no cookie or token, nothing
+is typed, the clipboard is not touched and the app stays behind whatever you
+are working in. See [setup](second-wind/references/setup.md#muse-experimental).
+
+Each task goes into a new side chat, so your main conversation is left alone.
+A reply that comes late is collected with `check`, and a task is never sent
+twice. The bridge never answers an approval card from the assistant: it stops
+and tells you the assistant is waiting for you. It stops at any dialog or page
+it does not recognise, and it sends nothing while you are typing in Muse or
+have a draft in its message box. The assistant acts as you through whatever you
+have connected to it, so delegate only what you asked for. Review restrictions
+are instructions and cannot be enforced on it.
+
+Limits: macOS only, the Mac unlocked, and the app's layout as it was in Muse
+17.1. A reply is read as the app draws it, so lists, code, links and line
+breaks survive and bold and italics do not. There is no usage reading.
+
+Tests against a stand-in for the app cover reading the conversation, the
+checks before Send, both forms of the approval request, late collection and the
+screens that stop it. Verified live on macOS on 17 December 2026 with Muse
+17.1, with another app in front throughout: setup, status, read, a delegation
+answered in nine seconds, a late reply collected with `check`, an older side
+chat reopened, a closed window brought back behind other apps, a stop at a
+preview dialog, and a pending approval request, at which a further send was
+refused and nothing was pressed.
 
 ## Grok Bot (experimental)
 

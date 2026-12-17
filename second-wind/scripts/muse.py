@@ -1,0 +1,345 @@
+#!/usr/bin/env python3
+"""The Muse account: send a task to the assistant in the Muse desktop app,
+read its reply, and collect one that came later. The window work is in
+muse_window; this file is the bookkeeping round it."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+import secrets
+import signal
+import sys
+import time
+
+import second_wind as sw
+import muse_window
+
+
+WAITING = {
+    "approval": "Delivered. Muse is waiting for your approval in its window: allow or deny it there, "
+                "then collect with check; never resend.\n",
+    "moved": "Delivered. Muse was moved to another chat before the reply was read. Collect with check; never resend.\n",
+    "waiting": "Delivered. Collect with check; never resend.\n",
+}
+
+
+def open_window(profile):
+    return muse_window.Window(profile.get("assistant"))
+
+
+def identity(profile):
+    try:
+        screen = open_window(profile).ready(sw.WindError)
+    except muse_window.MuseError as exc:
+        raise sw.WindError(str(exc)) from None
+    return {"email": profile.get("assistant") or "not pinned", "authMethod": "Muse app window",
+            "subscriptionType": "Muse", "identity_verified": screen.ok}
+
+
+def state_path(profile):
+    return sw.home_dir() / ("muse-" + hashlib.sha256(profile["_role"].encode()).hexdigest() + ".json")
+
+
+def status_of(profile):
+    return {"email": profile.get("assistant") or "not pinned", "authMethod": "Muse app window",
+            "subscriptionType": "Muse"}
+
+
+def finish(config, profile, path, workspace, mode, prompt, output, code, started, diagnostics, delivery):
+    sw.record_exchange(path, name=profile["_role"], profile=profile, status=status_of(profile),
+                       workspace=workspace, mode=mode, command=["muse", "window"], prompt=prompt,
+                       output=output, returncode=code, elapsed=time.monotonic() - started,
+                       diagnostics=diagnostics + delivery, config=config)
+    if output:
+        print(output)
+    if diagnostics:
+        print(diagnostics.rstrip(), file=sys.stderr)
+    print(f"second-wind: exchange {path}", file=sys.stderr)
+
+
+class Signals:
+    """SIGTERM reads as an interrupt while the exchange runs, and both are
+    held off while the record is written."""
+
+    def __enter__(self):
+        self.previous = signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)
+
+        def interrupted(signum, frame):
+            raise KeyboardInterrupt
+        signal.signal(signal.SIGTERM, interrupted)
+        return self
+
+    def hold(self):
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+
+    def __exit__(self, *exc):
+        signal.signal(signal.SIGINT, self.previous[0])
+        signal.signal(signal.SIGTERM, self.previous[1])
+
+
+def run(args, config, profile):
+    phase, interrupted, outcome = "before", False, "waiting"
+    window = state = path = None
+    diagnostics, texts = "", []
+    with Signals() as signals:
+        try:
+            if args.model or args.effort or args.bot:
+                raise sw.WindError("Muse does not support --model, --effort or --bot")
+            workspace = Path(args.workspace).expanduser().resolve()
+            if not workspace.is_dir():
+                raise sw.WindError("workspace is not a directory")
+            prompt = Path(args.prompt_file).expanduser().read_text()
+            if not prompt.strip():
+                raise sw.WindError("prompt file is empty")
+            timeout = args.timeout if args.timeout is not None else int(config.get("timeout_seconds", 7200))
+            if timeout <= 0:
+                raise sw.WindError("timeout must be a positive number of seconds")
+            mode = "work" if args.work else "review"
+            # The tag is how the message is found again on the screen, by this
+            # run and by a later check.
+            tag = "second-wind " + secrets.token_hex(4)
+            prompt = "[" + tag + "]\n" + (
+                "Report only. Do not send, post, buy, delete, contact anyone or change anything.\n\n"
+                if mode == "review" else "\n") + prompt
+            if mode == "review":
+                diagnostics = "Review restriction is an instruction only, not enforced on the assistant.\n"
+            spot = state_path(profile)
+            if spot.exists():
+                previous = json.loads(spot.read_text())
+                if previous.get("unread"):
+                    raise sw.WindError("unread replies from the last run; run check first")
+                if previous.get("open"):
+                    raise sw.WindError("an earlier message has not been collected; run check first")
+            started = time.monotonic()
+            record = sw.exchange_path(config, args.account, workspace)
+            record.touch(mode=0o600, exist_ok=False)
+            path = record
+            state = {"tag": tag, "title": "", "main": bool(args.main_chat), "seen": 0,
+                     "workspace": str(workspace), "mode": mode, "unread": [], "open": False}
+            window = open_window(profile)
+
+            def sending():
+                nonlocal phase
+                # Recorded before Send is pressed: a failed save must still
+                # read as nothing sent.
+                state["open"] = True
+                sw.save_grokbot_state(spot, state)
+                phase = "sending"
+
+            window.send(prompt, tag, main=state["main"], sending=sending)
+            phase = "after"
+
+            def checkpoint(fresh):
+                if fresh != state["unread"] or window.title != state["title"]:
+                    state.update(unread=list(fresh), title=window.title)
+                    sw.save_grokbot_state(spot, state)
+
+            texts, outcome = window.collect(tag, 0, window.clock() + timeout, checkpoint)
+        except muse_window.NotSent as exc:
+            diagnostics += str(exc) + "\n"
+        except KeyboardInterrupt:
+            interrupted = True
+            diagnostics += "Interrupted.\n"
+        except Exception as exc:
+            diagnostics += str(exc) + "\n"
+            outcome = "waiting"
+        signals.hold()
+        if state:
+            texts = list(state["unread"]) or texts
+        output = "\n\n".join(texts)
+        if phase == "before":
+            code, delivery = (130 if interrupted else 2), "Nothing sent.\n"
+        elif phase == "sending":
+            code, delivery = (130 if interrupted else 124), ("The message may have been delivered. "
+                                                             "Collect with check; never resend.\n")
+        elif interrupted:
+            code, delivery = 130, "Delivered. Collect with check; never resend.\n"
+        elif outcome == "settled" and output.strip():
+            code, delivery = 0, ""
+        elif outcome == "settled":
+            code, delivery = 4, "Delivered; the assistant finished without replying. Never resend.\n"
+        else:
+            code, delivery = 124, WAITING[outcome]
+        try:
+            if window is not None:
+                try:
+                    window.restore()
+                except Exception:
+                    pass
+            if path is not None:
+                finish(config, profile, path, workspace, mode, prompt, output, code, started, diagnostics, delivery)
+                if state and state["open"]:
+                    if not interrupted:
+                        state["seen"] += len(state["unread"])
+                        state["unread"] = []
+                    if code in (0, 4):
+                        state["open"] = False
+                    sw.save_grokbot_state(spot, state)
+            elif diagnostics:
+                print(diagnostics.rstrip(), file=sys.stderr)
+        except (Exception, KeyboardInterrupt) as exc:
+            print(str(exc), file=sys.stderr)
+            if phase != "before":
+                code, delivery = 124, "Delivered. Collect with check; never resend.\n"
+        print(delivery, file=sys.stderr, end="")
+        return code
+
+
+def pick(args):
+    config = sw.load_config()
+    name = args.account
+    if not name:
+        names = [name for name, value in config["accounts"].items() if value.get("kind") == "muse"]
+        if len(names) != 1:
+            raise sw.WindError("specify a Muse account; choose one of: " + ", ".join(names))
+        name = names[0]
+    profile = sw.account(config, name)
+    if profile.get("kind") != "muse":
+        raise sw.WindError("account is not a Muse account")
+    return config, profile
+
+
+def check(args):
+    started = time.monotonic()
+    config, profile = pick(args)
+    if args.wait < 0:
+        raise sw.WindError("wait must not be negative")
+    spot = state_path(profile)
+    if not spot.exists():
+        raise sw.WindError("nothing has been sent from this account; use read for the recent conversation")
+    state = json.loads(spot.read_text())
+    window, outcome, diagnostics, interrupted = None, "error", "", False
+    with Signals() as signals:
+        try:
+            window = open_window(profile)
+            window.open_job(state["title"], state["tag"])
+            held = list(state["unread"])
+
+            def checkpoint(fresh):
+                if held + list(fresh) != state["unread"] or (window.title and window.title != state["title"]):
+                    state.update(unread=held + list(fresh), title=window.title or state["title"])
+                    sw.save_grokbot_state(spot, state)
+
+            # A job that already ended is only looked at; one still open is
+            # given time to start.
+            _, outcome = window.collect(state["tag"], state["seen"] + len(held), window.clock() + args.wait, checkpoint,
+                                        patience=45 if state.get("open") else 0)
+        except KeyboardInterrupt:
+            interrupted, diagnostics = True, "Interrupted.\n"
+        except Exception as exc:
+            diagnostics = str(exc) + "\n"
+        signals.hold()
+        output = "\n\n".join(state["unread"])
+        if interrupted:
+            code, delivery = 130, "the earlier message was delivered; check again; never resend\n"
+        elif outcome == "settled":
+            code, delivery = 0, "" if output else "no new replies; the assistant is idle\n"
+        elif outcome == "error":
+            code, delivery = 124, "the earlier message was delivered; check again; never resend\n"
+        elif outcome == "waiting":
+            code, delivery = 124, ("more may follow; check again; never resend\n" if output else
+                                   "still working, nothing new yet; check again later; never resend\n")
+        else:
+            code, delivery = 124, WAITING[outcome].replace("Delivered. ", "")
+        try:
+            if window is not None:
+                try:
+                    window.restore()
+                except Exception:
+                    pass
+            if output or outcome == "error":
+                workspace = Path(state["workspace"])
+                path = sw.exchange_path(config, profile["_role"], workspace)
+                finish(config, profile, path, workspace, state.get("mode", "review"),
+                       "Collect replies to the last message; no message sent.", output, code, started,
+                       diagnostics, delivery)
+            elif diagnostics:
+                print(diagnostics.rstrip(), file=sys.stderr)
+            if not interrupted:
+                state["seen"] += len(state["unread"])
+                state["unread"] = []
+                if outcome == "settled":
+                    state["open"] = False
+                sw.save_grokbot_state(spot, state)
+        except (Exception, KeyboardInterrupt) as exc:
+            print(str(exc), file=sys.stderr)
+            code, delivery = 124, "the earlier message was delivered; check again; never resend\n"
+        print(delivery, end="", file=sys.stderr if code else sys.stdout)
+        return code
+
+
+def setup(args):
+    name = args.setup_account or args.account or "muse"
+    import re
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", name):
+        raise sw.WindError("invalid account name")
+    profile = {"kind": "muse", "label": args.label or "Muse"}
+    if args.assistant:
+        profile["assistant"] = args.assistant.strip()
+    raw = json.loads(sw.config_path().read_text()) if sw.config_path().exists() else {"version": 4, "accounts": {}}
+    data = json.loads(json.dumps(raw))
+    if name in data.get("aliases", {}) or (name in data and name != "accounts"):
+        raise sw.WindError("account name conflicts with an existing role or alias")
+    existing = data.setdefault("accounts", {}).get(name)
+    if existing and existing.get("kind") != "muse":
+        raise sw.WindError("account name belongs to another client kind")
+    data["accounts"][name] = profile
+    checked = sw.account(sw.normalise_config(data), name)
+    # Proved against the window before anything is written.
+    identity(checked)
+    sw.write_config(data)
+    print("Muse account configured: " + name)
+    return 0
+
+
+def command(args):
+    try:
+        return _command(args)
+    except muse_window.MuseError as exc:
+        raise sw.WindError(str(exc)) from None
+
+
+def _command(args):
+    if args.action == "setup":
+        return setup(args)
+    if args.action == "check":
+        return check(args)
+    config, profile = pick(args)
+    if args.action == "drop":
+        # For a job that will never settle, such as one left at an approval
+        # card. Nothing is sent or pressed; the chat stays in Muse.
+        spot = state_path(profile)
+        if spot.exists():
+            state = json.loads(spot.read_text())
+            state.update(open=False, unread=[])
+            sw.save_grokbot_state(spot, state)
+        print("the last job is closed here; anything the assistant says later stays in Muse")
+        return 0
+    window = open_window(profile)
+    if args.action == "screen":
+        window.backend.prepare()
+        print(muse_window.tree_to_text(window.backend.tree(), redact=True), end="")
+        return 0
+    if args.last <= 0:
+        raise sw.WindError("last must be positive")
+    screen = window.ready(sw.WindError)
+    where = "side chat: " + screen.chat if screen.chat else "main chat, or a side chat with no name yet"
+    print("Muse is showing the " + where, file=sys.stderr)
+    for who, text in screen.messages[-args.last:]:
+        print(("assistant: " if who == "assistant" else "user: ") + text + "\n")
+    return 0
+
+
+def add_parser(commands):
+    muse = commands.add_parser("muse", help="talk to the assistant in the Muse desktop app")
+    muse.add_argument("account", nargs="?")
+    muse.add_argument("action", choices=("read", "check", "drop", "screen", "setup"))
+    muse.add_argument("--last", type=int, default=10)
+    muse.add_argument("--wait", type=float, default=30)
+    muse.add_argument("--account", dest="setup_account")
+    muse.add_argument("--assistant", help="the assistant's name as the app shows it; pins the account to it")
+    muse.add_argument("--label")
+    muse.set_defaults(handler=command)

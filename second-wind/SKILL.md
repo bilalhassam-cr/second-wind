@@ -135,6 +135,34 @@ Accounts configured only under `accounts` do not have usage-panel integration, e
 decision; nothing silently rotates accounts. `/second-wind off` in Claude Code
 clears its route. A direct Codex delegation lasts for the one requested task.
 
+## Muse
+
+Muse is an experimental destination for the assistant in the Muse desktop app,
+on a Mac. There is no client to run and no key, so the app's own window is read
+and operated through the macOS Accessibility interface: nothing is typed, the
+clipboard is not touched and the app stays behind whatever is in front. The
+assistant acts as the user: delegate only what the user asked for, and show the
+user any message you composed yourself before sending it. Read
+[setup.md](references/setup.md).
+
+```bash
+python3 "$SW/scripts/second_wind.py" run muse \
+  --prompt-file /absolute/path/to/prompt.txt --workspace /absolute/path/to/project --review
+python3 "$SW/scripts/second_wind.py" muse check --wait 30
+python3 "$SW/scripts/second_wind.py" muse read --last 10
+python3 "$SW/scripts/second_wind.py" muse drop    # close a job that will never settle
+```
+
+Each run opens a new side chat, so the main conversation is left alone;
+`--main-chat` sends there instead. Include all needed context in the message.
+Review is a report-only instruction, not enforced on the assistant. Exit 0 is a
+reply, 4 delivered with no reply, 124 delivered and still open, 2 nothing sent.
+After 4 or 124 use `check`, never resend. The bridge never answers an approval
+card: it stops, says the assistant is waiting for the user, and the user allows
+or denies it in the app. It stops at any dialog or page that is not the chat
+(`UNRECOGNISED SCREEN`), and sends nothing while the user is typing in Muse or
+has a draft in its message box.
+
 ## Grok Bot
 
 Grok Bot is an experimental destination for existing persistent bots, separate

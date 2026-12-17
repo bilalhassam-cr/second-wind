@@ -9,7 +9,7 @@ this same file; installation does not create a second configuration.
 | Key | Meaning |
 |---|---|
 | `version` | Config schema version. This build writes and expects 4. `--check` fails an older one. |
-| `accounts` | Additional named delegation accounts, used from either harness. Each has `kind` (`claude`, `codex`, `grok`, `cursor`, `antigravity`, `grokbot`) and `label`. Claude and Codex require `config_dir`; Claude also requires `expected_email`. Any account may set `model`, its default model, which `--model` overrides. Antigravity takes an optional `home`, the `HOME` its sign-in lives under (one sign-in per `HOME`, so a second account needs its own), and an optional `binary`; otherwise `agy` on PATH, then the copy bundled in the Gemini macOS app. Codex/Cursor compare `expected_email` when their client reports it. These accounts have no picker integration and, except Antigravity, no usage-panel row. |
+| `accounts` | Additional named delegation accounts, used from either harness. Each has `kind` (`claude`, `codex`, `grok`, `cursor`, `antigravity`, `grokbot`, `muse`) and `label`. Claude and Codex require `config_dir`; Claude also requires `expected_email`. Any account may set `model`, its default model, which `--model` overrides. Antigravity takes an optional `home`, the `HOME` its sign-in lives under (one sign-in per `HOME`, so a second account needs its own), and an optional `binary`; otherwise `agy` on PATH, then the copy bundled in the Gemini macOS app. Codex/Cursor compare `expected_email` when their client reports it. These accounts have no picker integration and, except Antigravity, no usage-panel row. |
 | `aliases` | Old account name to canonical account name, such as `{"old-personal":"secondary"}`. Aliases share the destination's sign-in and ledger role; they are not separate profiles. Do not reuse existing role names. |
 | `level` | `reviewer`, `worker` or `relief`. Sets `defaults.mode`, `failover.enabled` and which hooks setup installs. |
 | `primary.config_dir` | The profile that orchestrates and holds the conversation. Usually `~/.claude`. |
@@ -168,6 +168,27 @@ the runtime mirror and the launchd agent, restores a status line it
 replaced, and leaves accounts and logins alone. It leaves
 the workdir trust entries in place, because removing them means editing files a running
 client may be writing, and it prints where to delete them by hand.
+
+## Muse account
+
+| Key | Meaning |
+|---|---|
+| `accounts.<name>.kind` | `muse` reads and operates the Muse desktop app's window. macOS only. |
+| `assistant` | Optional. The assistant's name as the app shows it beside the message box. When set, nothing is sent unless that name is on the screen. |
+
+```json
+{
+  "kind": "muse",
+  "label": "Muse",
+  "assistant": "Juniper"
+}
+```
+
+Put this entry under `accounts`, for example as `muse`. The account holds no
+key and no sign-in of its own: it uses whichever account the Muse app is signed
+in to, which is why `assistant` is worth setting. The last job's place in the
+conversation lives in a private `muse-*.json` file under `SW_HOME`. These
+accounts have no usage-panel or picker integration.
 
 ## Grok Bot account
 

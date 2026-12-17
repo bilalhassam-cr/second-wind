@@ -1,0 +1,108 @@
+AXApplication|||Muse
+ AXWindow|AXStandardWindow||Muse
+  AXGroup|AXHostingView
+   AXScrollArea
+    AXWebArea||Page
+     AXGroup
+      AXLink||Chat|Chat||https://example.com/chat
+      AXButton||Search|Search
+      AXPopUpButton||Settings|Settings
+      AXGroup
+       AXGroup|AXLandmarkNavigation|Side chats|Side chats
+        AXTextField|AXSearchField|Search|Search
+         AXGroup
+          AXStaticText||||Search
+        AXGroup
+         AXPopUpButton||Side chat options|Side chat options
+        AXButton|||Main chat Unread updates
+        AXHeading|||Channels
+         AXButton|||Channels
+        AXButton|||Phone channel conversation, view only
+        AXHeading|||Side chats
+         AXButton|||Side chats
+        AXButton||New side chat|New side chat
+        AXButton|||Garden plan
+        AXButton|||Garden plan for spring Unread updates 1m More thread actions
+        AXButton|||Boat repair notes Unread updates
+     AXGroup|AXLandmarkRegion|Chat thread|Chat thread
+      AXGroup|AXApplicationLog|Chat messages|Chat messages
+       AXGroup
+        AXStaticText||||3 Mar at 14:05
+       AXGroup
+        AXStaticText||||User message: What should go in the north bed?
+       AXGroup
+        AXStaticText||||Assistant message: Start with **broad beans**.\n\nThey cope with shade.
+       AXGroup
+        AXGroup
+         AXButton||Audio not available|Audio not available
+         AXSlider||Audio scrubber|Audio scrubber
+         AXStaticText||||0:00
+       AXGroup
+        AXStaticText||||9:34
+       AXGroup
+        AXStaticText||||You:
+        AXGroup
+         AXStaticText||||[second-wind 0a1b2c3d]\nList two jobs for March, then show the command at ||100,140
+         AXLink|||https://example.com/sow||https://example.com/sow|140,160
+         AXStaticText||||.||140,160
+       AXGroup
+        AXPopUpButton||More options|More options
+       AXGroup
+        AXButton||Copy response|Copy response
+       AXGroup
+        AXButton||Reply|Reply
+       AXGroup
+        AXGroup
+         AXGroup
+          AXGroup
+           AXStaticText||||Two jobs, both ||200,220
+           AXStaticText||||quick||200,220
+           AXStaticText||||, and a ||200,220
+           AXLink|||sowing guide||https://example.com/guide|200,220
+           AXStaticText||||.||200,220
+          AXList|AXContentList
+           AXGroup||||Dig the north bed
+            AXListMarker||||1
+            AXStaticText||||Dig the north bed
+           AXGroup||||Sow broad beans
+            AXListMarker||||2.
+            AXStaticText||||Sow broad beans
+            AXList|AXContentList
+             AXGroup||||two rows
+              AXListMarker||||•
+              AXStaticText||||two rows
+          AXButton||Copy code|Copy code
+          AXButton||Download code|Download code
+          AXGroup|AXPreformattedStyleGroup
+           AXGroup|AXCodeStyleGroup
+            AXStaticText||||sow --bed north\n
+          AXGroup
+           AXStaticText||||FIRST||300,320
+           AXStaticText||||SECOND||320,340
+          AXButton|||Plan April as well
+          AXButton|||Leave it there
+          AXGroup
+           AXPopUpButton||React|React
+          AXGroup
+           AXButton||Reply|Reply
+          AXGroup
+           AXPopUpButton||More options|More options
+       AXGroup
+        AXGroup
+         AXLink|||sowing guide example.com||https://example.com/guide
+          AXGroup||sowing guide
+           AXStaticText||||sowing guide
+          AXGroup||example.com
+           AXStaticText||||example.com
+         AXGroup
+          AXPopUpButton||React|React
+     AXGroup
+      AXTextArea||Message in Garden plan for spring|Message in Garden plan for spring
+       AXGroup
+        AXStaticText||||Message in Garden plan for spring
+      AXGroup
+       AXButton||Attach file|Attach file
+      AXButton||Juniper|Juniper
+  AXButton||Dictate a message
+ AXMenuBar
+  AXMenuBarItem|||File
