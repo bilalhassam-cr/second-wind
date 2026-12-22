@@ -200,9 +200,9 @@ def run(args, config, profile):
                 sw.save_grokbot_state(spot, state)
                 phase = "sending"
 
-            window.send(prompt, tag, main=state["main"], sending=sending)
+            initial = window.send(prompt, tag, main=state["main"], sending=sending)
             phase = "after"
-            state.update(title=window.title, saw_busy=window.saw_busy, confirmed=True)
+            state.update(title=window.title, saw_busy=window.saw_busy, confirmed=True, unread=initial or [])
             sw.save_grokbot_state(spot, state)
 
             def checkpoint(fresh):
@@ -213,7 +213,7 @@ def run(args, config, profile):
             if args.detach:
                 outcome = "detached"
             else:
-                texts, outcome = window.collect(tag, 0, window.deadline, checkpoint)
+                texts, outcome = window.collect(tag, 0, window.deadline, checkpoint, minimum=len(state["unread"]))
         except muse_window.NotSent as exc:
             if phase == "sending":
                 # The last verification failed after writing the recovery
@@ -227,7 +227,7 @@ def run(args, config, profile):
             diagnostics += str(exc) + "\n"
             outcome = "waiting"
         signals.hold()
-        if state:
+        if state and not args.detach:
             texts = list(state["unread"]) or texts
         output = "\n\n".join(texts)
         if phase == "before":
@@ -263,7 +263,7 @@ def run(args, config, profile):
                     if window and window.title:
                         state["title"] = window.title
                     state["saw_busy"] = window.saw_busy
-                    if not interrupted:
+                    if not interrupted and not args.detach:
                         mark_read(state)
                     if result in ("complete", "unsent"):
                         state["open"] = False
@@ -324,7 +324,8 @@ def check(args):
             # A job that already ended is only looked at; one still open is
             # given time to start.
             _, outcome = window.collect(state["tag"], seen, window.clock() + args.wait, checkpoint,
-                                        patience=45 if state.get("open") else 0, last_digest=state.get("last_digest"))
+                                        patience=45 if state.get("open") else 0, last_digest=state.get("last_digest"),
+                                        minimum=seen + len(state["unread"]))
         except KeyboardInterrupt:
             interrupted, diagnostics = True, "Interrupted.\n"
         except Exception as exc:

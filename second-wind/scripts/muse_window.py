@@ -40,6 +40,15 @@ NOTES = re.compile(r"(?: Unread updates)?(?: \d+ ?[a-z]{1,3})?(?: More thread ac
 DIALOGS = frozenset(("AXApplicationDialog", "AXApplicationAlertDialog", "AXDialog", "AXSystemDialog"))
 SILENT = frozenset(("AXListMarker", "AXButton", "AXPopUpButton", "AXSlider", "AXImage"))
 IN_USE_SECONDS = 15
+# An AX deadline on the application object does not apply to child elements.
+# Bound both each message and the whole snapshot, including the fallback.
+AX_MESSAGE_SECONDS = 2.0
+AX_SNAPSHOT_SECONDS = 8.0
+AX_READ_FAILURES = {
+    -25202: "Muse changed its window during the read. Check the visible chat.",
+    -25204: "Muse stopped responding during the read. Check the visible chat.",
+    -25211: "Accessibility became unavailable. Check the permission for the calling app.",
+}
 
 
 class MuseError(RuntimeError):
@@ -561,8 +570,14 @@ class Window:
         self.press(screen.send, "Send")
         screen = self.wait(lambda s: replies_after(s.messages, tag) is not None and not _same(s.draft, text), 30,
                            "Send was pressed but the message has not appeared in the chat")
+        if self.assistant and self.assistant not in screen.names:
+            self.leave_open = True
+            raise MuseError("The assistant changed during delivery. Check the tagged chat in Muse.")
         self.title = screen.chat
         self.saw_busy = screen.busy
+        # A short reply can already be on screen in this first snapshot.
+        # Save it before the next read or a detached return can lose it.
+        return replies_after(screen.messages, tag) or []
 
     def open_job(self, title, tag, main=True):
         """Show the chat that holds the tagged message."""
@@ -584,12 +599,14 @@ class Window:
         self.wait(lambda s: replies_after(s.messages, tag) is not None, 15,
                   "the chat for the last job did not open; open it in Muse, then check again")
 
-    def collect(self, tag, seen, deadline, checkpoint=lambda texts: None, patience=45, last_digest=None):
+    def collect(self, tag, seen, deadline, checkpoint=lambda texts: None, patience=45,
+                last_digest=None, minimum=0):
         """Wait for the reply. Returns (new texts, state): settled, waiting,
         approval or moved. Texts already returned (seen) are not repeated.
         An open job with no sign of activity is still pending. A check of an
         already closed job (patience=0) may return immediately."""
         previous, fresh, started = None, [], self.clock()
+        longest = max(seen, minimum)
         self.reply_start = seen
         was_busy = self.saw_busy
         changed = started
@@ -604,7 +621,17 @@ class Window:
                 self.leave_open = True
                 raise MuseError("Muse is no longer showing the expected assistant. Check the chat in Muse.")
             mine = replies_after(screen.messages, tag)
+            if mine is not None and len(mine) < longest:
+                # During a redraw the tag can survive while reply nodes vanish.
+                # Keep the durable checkpoint. A partial view cannot prove idle.
+                now = self.clock()
+                if now >= deadline:
+                    return fresh, "waiting"
+                changed, previous = now, None
+                self.sleep(min(2, deadline - now))
+                continue
             if mine is not None:
+                longest = len(mine)
                 if screen.chat:
                     self.title = screen.chat
                 # A timeout can fall halfway through a single streaming
@@ -658,6 +685,7 @@ class Mac:
         self.pid = None
         self.names, self.owned = {}, []
         self.attributes = None
+        self.scan_end = None
 
     def _load(self):
         if self.cf is not None:
@@ -702,12 +730,23 @@ class Mac:
         names = (pointer * len(self.ATTRIBUTES))(*(self._name(key) for key in self.ATTRIBUTES))
         self.attributes = cf.CFArrayCreate(None, names, len(names), None)
 
+    def _remaining(self):
+        if self.scan_end is None:
+            return AX_MESSAGE_SECONDS
+        left = self.scan_end - time.monotonic()
+        if left <= 0:
+            raise Unrecognised("Reading the Muse window took too long. Show a shorter chat and check again.")
+        return min(AX_MESSAGE_SECONDS, left)
+
     def _values(self, element):
         """One cross-process call per node. Child refs live until the next tree."""
         out = ctypes.c_void_p()
         if self.attributes:
             error = self.ax.AXUIElementCopyMultipleAttributeValues(
                 element, self.attributes, 0, ctypes.byref(out))
+            if error in AX_READ_FAILURES:
+                # Never retry an unresponsive or vanished control eight times.
+                raise Unrecognised(AX_READ_FAILURES[error])
             if out.value:
                 self.owned.append(out.value)
                 if not error and self.cf.CFArrayGetCount(out.value) == len(self.ATTRIBUTES):
@@ -726,7 +765,11 @@ class Mac:
 
     def _copy(self, element, attribute):
         out = ctypes.c_void_p()
-        if self.ax.AXUIElementCopyAttributeValue(element, self._name(attribute), ctypes.byref(out)) or not out.value:
+        self._remaining()
+        error = self.ax.AXUIElementCopyAttributeValue(element, self._name(attribute), ctypes.byref(out))
+        if error in AX_READ_FAILURES:
+            raise Unrecognised(AX_READ_FAILURES[error])
+        if error or not out.value:
             return None
         self.owned.append(out.value)
         return out.value
@@ -794,7 +837,9 @@ class Mac:
                 self.cf.CFRelease(self.app)
             self.pid = pid
             self.app = self.ax.AXUIElementCreateApplication(pid)
-            self.ax.AXUIElementSetMessagingTimeout(self.app, 5.0)
+            if not self.app:
+                self.app = self.pid = None
+                raise NotSent("Muse could not be reached. Open the app and check the chat.")
         return started
 
     def reopen(self):
@@ -806,13 +851,20 @@ class Mac:
             self.prepare()
         self._release()
         count = [0]
+        self.scan_end = time.monotonic() + AX_SNAPSHOT_SECONDS
 
         def read(element, depth):
             count[0] += 1
             if depth > 80 or count[0] > 20000:
                 raise Unrecognised("Muse's window is too large to verify safely. Show a shorter chat.")
+            remaining = self._remaining()
+            if not element or self.ax.AXUIElementSetMessagingTimeout(element, remaining):
+                raise Unrecognised("Muse could not verify a window control. Check the visible chat.")
             raw_role, sub, desc, title, value, url, frame, array = self._values(element)
+            self._remaining()
             role = self._text(raw_role)
+            if not role:
+                raise Unrecognised("Muse returned an incomplete window. Check the visible chat.")
             if role == "AXTextArea" and (not value or self.cf.CFGetTypeID(value) != self.cf.CFStringGetTypeID()):
                 # An unavailable attribute must not be mistaken for an empty draft.
                 raise Unrecognised("Muse did not expose the message box contents. Check the draft in Muse.")
@@ -826,7 +878,10 @@ class Mac:
                     node.children.append(read(self.cf.CFArrayGetValueAtIndex(array, index), depth + 1))
             return node
 
-        return read(self.app, 0)
+        try:
+            return read(self.app, 0)
+        finally:
+            self.scan_end = None
 
     def press(self, node):
         error = self.ax.AXUIElementPerformAction(node.ref, self._name("AXPress"))

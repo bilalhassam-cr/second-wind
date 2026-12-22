@@ -275,15 +275,53 @@ class BatchReaderTests(unittest.TestCase):
             values = (ctypes.c_void_p * len(fields))(*fields)
             result._obj.value = mac.cf.CFArrayCreate(None, values, len(fields), None)
             return 0
-        with mock.patch.object(mac.ax, 'AXUIElementCopyMultipleAttributeValues', side_effect=multiple) as batch:
+        with mock.patch.object(mac.ax, 'AXUIElementCopyMultipleAttributeValues', side_effect=multiple) as batch, \
+                mock.patch.object(mac.ax, 'AXUIElementSetMessagingTimeout', return_value=0) as budget:
             for _ in range(3):
                 self.assertEqual(mac.tree().children[0].value, 'sample')
                 self.assertEqual(len(mac.owned), 2)
             self.assertEqual(batch.call_count, 6)
+            self.assertEqual(budget.call_count, 6)
+            self.assertTrue(all(0 < call.args[1] <= mw.AX_MESSAGE_SECONDS for call in budget.call_args_list))
         with mock.patch.object(mac.ax, 'AXUIElementCopyMultipleAttributeValues', return_value=1), \
                 mock.patch.object(mac, '_copy', return_value=None) as single:
             self.assertFalse(any(mac._values(1)))
             self.assertEqual(single.call_count, len(mac.ATTRIBUTES))
+
+
+class WindowReadBounds(unittest.TestCase):
+    def setUp(self):
+        self.driver = mw.Mac()
+        self.driver.app = 1
+        self.driver.ax = mock.Mock()
+        self.driver.ax.AXUIElementSetMessagingTimeout.return_value = 0
+        self.driver.attributes = 1
+        self.driver._name = lambda key: key
+
+    def test_invalid_or_suspended_elements_do_not_trigger_eight_more_reads(self):
+        for error in (-25202, -25204, -25211):
+            self.driver.ax.AXUIElementCopyMultipleAttributeValues.return_value = error
+            with self.assertRaises(mw.Unrecognised):
+                self.driver.tree()
+            self.driver.ax.AXUIElementCopyAttributeValue.assert_not_called()
+            self.assertIsNone(self.driver.scan_end)
+
+    def test_snapshot_budget_also_applies_to_the_single_attribute_fallback(self):
+        self.driver.ax.AXUIElementCopyMultipleAttributeValues.return_value = -25208
+        self.driver.ax.AXUIElementCopyAttributeValue.return_value = -25205
+        with mock.patch.object(mw.time, "monotonic", side_effect=[0, 1, 2, 3, 4, 9]):
+            with self.assertRaisesRegex(mw.Unrecognised, "too long"):
+                self.driver.tree()
+        self.assertEqual(self.driver.ax.AXUIElementCopyAttributeValue.call_count, 3)
+        self.assertIsNone(self.driver.scan_end)
+
+    def test_missing_role_and_failed_timeout_setup_stop_incomplete_snapshots(self):
+        with mock.patch.object(self.driver, "_values", return_value=[None] * 8):
+            with self.assertRaisesRegex(mw.Unrecognised, "incomplete"):
+                self.driver.tree()
+        self.driver.ax.AXUIElementSetMessagingTimeout.return_value = -25202
+        with self.assertRaisesRegex(mw.Unrecognised, "verify"):
+            self.driver.tree()
 
 
 class WindowTests(unittest.TestCase):
@@ -422,6 +460,23 @@ class WindowTests(unittest.TestCase):
         self.app.plan = ['busy', 'leave']
         self.window.send('[second-wind aa] x', 'second-wind aa')
         self.assertEqual(self.window.collect('second-wind aa', 0, self.window.clock() + 600), ([], 'moved'))
+
+    def test_reply_redraw_neither_discards_observed_text_nor_proves_completion(self):
+        tag = 'second-wind aa'
+        self.app.plan = ['busy', ('say', 'First'), ('say', 'Second'), 'idle']
+        self.window.send('[' + tag + '] x', tag)
+        checkpoints = []
+        def partial(texts):
+            checkpoints.append(list(texts))
+            if len(texts) == 2:
+                self.app.sender['messages'].pop()
+        answer = self.window.collect(tag, 0, self.window.clock() + 20, partial)
+        self.assertEqual(answer, (['First', 'Second'], 'waiting'))
+        self.assertEqual(checkpoints, [['First'], ['First', 'Second']])
+        self.assertEqual(self.window.collect(tag, 0, self.window.clock() + 14, minimum=2), ([], 'waiting'))
+        self.app.sender['messages'].append(('assistant', 'Second'))
+        self.assertEqual(self.window.collect(tag, 0, self.window.clock() + 20, minimum=2),
+                         (['First', 'Second'], 'settled'))
 
     def test_a_reply_that_never_comes_ends_as_waiting_at_the_deadline(self):
         self.app.plan = ['busy']
@@ -563,6 +618,32 @@ class RunnerTests(unittest.TestCase):
         self.assertFalse(self.state()['open'])
         self.assertEqual(self.app.actions.count(('press', 'Send')), 1)
         self.assertEqual(self.cli('run', 'other', '--dry-run', '--detach')[0], 2)
+
+    def test_first_snapshot_reply_is_kept_for_detached_collection_once(self):
+        self.app.plan = [('say', 'Immediate')]
+        code, out, err = self.run_job('--detach')
+        self.assertEqual((code, out), (0, ''))
+        self.assertNotIn("Immediate", err)
+        self.assertEqual(self.state()['unread'], ['Immediate'])
+        self.assertEqual(self.cli('muse', 'drop')[0], 2)
+        self.assertEqual(self.cli('muse', 'check')[:2], (0, 'Immediate\n'))
+        self.assertNotIn("Immediate", self.cli('muse', 'check')[1])
+        self.assertEqual(self.state()['unread'], [])
+        self.assertEqual(self.app.actions.count(('press', 'Send')), 1)
+
+    def test_earliest_reply_survives_a_missing_bubble_at_the_next_read(self):
+        self.app.plan = [('say', 'Early')]
+        draw = self.app.tree
+        def redraw():
+            root = draw()
+            if self.app.current >= 2 and len(self.app.chats[self.app.current]['messages']) == 2:
+                self.app.sender['messages'].pop()
+            return root
+        self.app.tree = redraw
+        code, out, err = self.run_job('--timeout', '20')
+        self.assertEqual((code, out), (124, 'Early\n'), err)
+        self.assertTrue(self.state()['open'])
+        self.assertEqual(self.state()['seen'], 1)
 
     def test_detached_untitled_side_chat_is_kept_visible(self):
         press = self.app.press
