@@ -1,17 +1,19 @@
 name: checks
 on: [push, pull_request]
+permissions:
+  contents: read
 jobs:
-  # The tool's live surface is macOS on the Python that ships with it, so the
-  # tests run there too and not only on a current Linux, which lint covers.
-  # Python 3.9 is no longer offered for the current Ubuntu image.
+  # Exercise the oldest supported Python on macOS and current Ubuntu below.
   tests:
     runs-on: macos-latest
     # The suite takes about three minutes. Without a limit, one run sat for
     # over four days before it was cancelled by hand.
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.9"
       - name: unit tests
@@ -19,18 +21,38 @@ jobs:
       - name: each test file runs by itself
         run: |
           cd second-wind
-          for file in tests/test_*.py; do python3 -m unittest "$file" >/dev/null 2>&1 || { echo "$file fails alone"; exit 1; }; done
+          for file in tests/test_*.py; do
+            python3 -m unittest "$file" >"$RUNNER_TEMP/solo.log" 2>&1 || {
+              echo "$file fails alone"
+              cat "$RUNNER_TEMP/solo.log"
+              exit 1
+            }
+          done
   lint:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: shellcheck
         run: |
           sudo apt-get update -qq && sudo apt-get install -y shellcheck
-          shellcheck -s sh second-wind/scripts/*.sh install.sh
+          shellcheck -s sh second-wind/scripts/*.sh install.sh wind
       - name: python compiles
         run: python3 -m compileall -q second-wind/scripts codex-wind/scripts install.py
+      - name: launcher and onboarding
+        run: |
+          export HOME="$RUNNER_TEMP/home with spaces"
+          mkdir -p "$HOME"
+          ./install.sh --both --dry-run
+          test ! -e "$HOME/.second-wind"
+          ./install.sh --both
+          cmp second-wind/SKILL.md "$HOME/.agents/skills/second-wind/SKILL.md"
+          cmp second-wind/SKILL.md "$HOME/.claude/skills/second-wind/SKILL.md"
+          ./wind --version
+          "$HOME/.second-wind/bin/second-wind" start --json | python3 -m json.tool >/dev/null
+          test ! -e "$HOME/.second-wind/config.json"
       - name: unit tests
         run: |
           python3 -m unittest discover -s second-wind/tests
