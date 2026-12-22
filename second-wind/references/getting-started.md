@@ -36,7 +36,9 @@ short name with `--name` and a readable `--label`. Supply `--email` to require a
 specific identity before saving. Codex and Claude must disclose an email at
 first connection. When the client returns an email, Second Wind saves it as
 a pin and requires it on later runs. For clients that only confirm a sign-in,
-`AUTH` means the identity is still unverified.
+`AUTH` means the identity is still unverified. `LIMIT` means the Codex
+sign-in succeeded but a live plan window has no allowance left. Check the
+reported reset before sending work. A missing counter is unknown.
 
 ```sh
 "$SW" status codex
@@ -113,7 +115,9 @@ preferences without editing vendor settings.
 
 Codex uses the [official app server](https://learn.chatgpt.com/docs/app-server)
 over local standard input and output. The account, rate-limit and model
-queries create no conversation. An older CLI may only support its status
+queries create no conversation. A status check reuses the identity connection
+for the current allowance. A run does the same when the saved reading is
+missing or at least five minutes old. An older CLI may only support its status
 panel or a cached catalogue. Check the reported source and age. The free,
 personal and business accounts on the same machine may have different lists.
 

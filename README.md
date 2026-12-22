@@ -113,8 +113,10 @@ from its upstream. See [upgrade and recovery](second-wind/references/getting-sta
 
 `start`, `status`, `usage`, `models`, `health` and `history` accept `--json`.
 A sign-in is `READY` when the expected identity matches. `AUTH` means the client
-reports a sign-in but the expected identity is unverified. Treat `BLOCKED` or
-`NOT READY` as a stop. A sign-in alone cannot prove that a request will succeed.
+reports a sign-in but the expected identity is unverified. `LIMIT` means Codex
+reported an exhausted plan window. Keep that profile idle until its reset.
+Treat `BLOCKED` or `NOT READY` as a stop. A sign-in alone cannot prove that a
+request will succeed.
 
 Use `--model` and `--effort` on `run` for one task. Model availability and
 effort levels vary by account, plan and client version. For a single Claude

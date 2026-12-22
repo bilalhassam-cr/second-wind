@@ -39,6 +39,8 @@ pending deliveries and appropriate next steps.
 * **Account checks**. Run `status ACCOUNT` for the intended profile. Omit the
   account to check the fleet. `READY` means the configured identity matched
   the available evidence. `AUTH` means the sign-in is unverified. Say so.
+  `LIMIT` means Codex reported a spent allowance. Show the reset time if
+  present and wait for a new choice before handing work to another account.
   Stop on a mismatch, a blocked destination or any required identity the client
   cannot prove. Never read, copy or request raw OAuth credentials.
 * **Usage and models**. `usage [ACCOUNT]` and `models [ACCOUNT]` read saved

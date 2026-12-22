@@ -225,14 +225,14 @@ def claude_binary() -> str:
     return value
 
 
-def auth_status(profile: dict[str, Any], *, inspect=True) -> dict[str, Any]:
+def auth_status(profile: dict[str, Any], *, inspect=True, check_limits=False) -> dict[str, Any]:
     kind = profile.get("kind", "claude")
     if kind == "grokbot":
         return grokbot_readiness(profile, grokbot_name(profile))
     if kind == "muse":
         return _sibling("muse").identity(profile)
     if kind != "claude":
-        return other_auth_status(profile, kind, inspect=inspect)
+        return other_auth_status(profile, kind, inspect=inspect, check_limits=check_limits)
     result = claude_sign_in(profile)
     expected = profile["expected_email"].casefold()
     actual = str(result.get("email") or "").casefold()
@@ -299,38 +299,48 @@ def client_binary(profile: dict[str, Any]) -> str:
     return agy_binary(profile) if kind == "antigravity" else binary(kind)
 
 
-def codex_identity(profile):
+def codex_identity(profile, check_limits=False):
     import codex_client
     env = clean_env(profile)
     try:
         with codex_client.connect(binary("codex"), env, str(Path.home())) as session:
             info = session.account()
+            actual = info.get("email")
+            expected = profile.get("expected_email")
+            if not isinstance(actual, str) or not actual.strip():
+                actual = ""
+            if expected and actual.casefold() != expected.casefold():
+                raise WindError(f"codex identity mismatch: expected {expected}, got {actual or 'unknown'}")
+            observed = codex_client.plan(info.get("planType"))
+            conflict = codex_client.plan_conflict(profile, observed)
+            if conflict:
+                raise WindError(conflict)
+            result = {"email": actual or "not reported by client", "authMethod": "codex",
+                      "subscriptionType": observed or "ChatGPT",
+                      "identity_verified": bool(actual and expected), "source": "app-server"}
+            if check_limits:
+                # Reuse the authenticated connection. A missing counter is
+                # not evidence against the identity or a reason to log in again.
+                with contextlib.suppress(codex_client.Unavailable, OSError):
+                    usage = codex_client.usage(info, session.limits(), session.user_agent)
+                    usage["worker"] = "codex"
+                    result["spent"] = bool(swlib.spent_windows("codex", usage))
+                    if result["spent"]:
+                        result["reset"] = swlib.spent_reset_note("codex", usage)
+            return result
     except codex_client.SignedOut as exc:
         raise WindError(str(exc)) from None
     except codex_client.Unavailable:
         # Older CLIs offer only login status. It cannot prove a pinned email.
         return None
-    actual = info.get("email")
-    expected = profile.get("expected_email")
-    if not isinstance(actual, str) or not actual.strip():
-        actual = ""
-    if expected and actual.casefold() != expected.casefold():
-        raise WindError(f"codex identity mismatch: expected {expected}, got {actual or 'unknown'}")
-    observed = codex_client.plan(info.get("planType"))
-    conflict = codex_client.plan_conflict(profile, observed)
-    if conflict:
-        raise WindError(conflict)
-    return {"email": actual or "not reported by client", "authMethod": "codex",
-            "subscriptionType": observed or "ChatGPT",
-            "identity_verified": bool(actual and expected), "source": "app-server"}
 
 
-def other_auth_status(profile: dict[str, Any], kind: str, *, inspect=True) -> dict[str, Any]:
+def other_auth_status(profile: dict[str, Any], kind: str, *, inspect=True, check_limits=False) -> dict[str, Any]:
     # account/read confirms the sign-in method and the pin in one process.
     # Only use the old CLI query if structured status is unavailable.
     if kind == "codex" and (inspect or profile.get("expected_email") or profile.get("expected_plan")
                             or profile.get("plan")):
-        result = codex_identity(profile)
+        result = codex_identity(profile, check_limits=check_limits)
         if result is not None:
             return result
         if profile.get("expected_plan"):
@@ -607,11 +617,15 @@ def account_status(config, name):
             if saved.get("open") or saved.get("unread"):
                 action = remote_action(config, profile, "check")
                 raise WindError(f"Muse delivery pending. Run {action} before another send.")
-        result = auth_status(profile)
+        result = auth_status(profile, check_limits=True)
         verified = profile.get("kind", "claude") == "claude" or bool(result.get("identity_verified"))
-        return {"name": name, "state": "READY" if verified else "AUTH",
-                "email": result["email"], "subscription": result.get("subscriptionType") or "unknown",
-                "client": result["authMethod"], "identity_verified": verified}
+        row = {"name": name, "state": "READY" if verified else "AUTH",
+               "email": result["email"], "subscription": result.get("subscriptionType") or "unknown",
+               "client": result["authMethod"], "identity_verified": verified}
+        if result.get("spent"):
+            reset = result.get("reset")
+            row.update(state="LIMIT", error="No remaining Codex allowance" + (f" ({reset})" if reset else ""))
+        return row
     except (WindError, OSError, subprocess.SubprocessError, ValueError) as exc:
         canonical = config.get("aliases", {}).get(name, name)
         kind = config["accounts"].get(canonical, {}).get("kind")
@@ -948,7 +962,16 @@ def command_run(args: argparse.Namespace) -> int:
                   "Choose another account, or pass --ignore-usage if the reading is wrong.",
                   file=sys.stderr)
             return EXIT_OUT_OF_ALLOWANCE
-    status = auth_status(profile, inspect=False)
+    # Ask the already-open Codex connection about limits when the last
+    # local observation is missing or over five minutes old.
+    age = swlib.cache_age(cache) if kind == "codex" else None
+    check_limits = kind == "codex" and not args.ignore_usage and (age is None or age < -60 or age >= 300)
+    status = auth_status(profile, inspect=False, check_limits=check_limits)
+    if status.get("spent"):
+        reset = status.get("reset")
+        print(f"second-wind: {profile['label']} has no remaining Codex allowance"
+              f"{' (' + reset + ')' if reset else ''}. Nothing sent.", file=sys.stderr)
+        return EXIT_OUT_OF_ALLOWANCE
     command = [client_binary(profile)]
     if kind == "claude":
         command += ["-p", "--add-dir", str(workspace)]

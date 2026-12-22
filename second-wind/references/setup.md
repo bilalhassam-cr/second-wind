@@ -103,7 +103,8 @@ full wizard command below if you want two Codex roles.
 Run `status ACCOUNT`, `usage ACCOUNT --refresh` and `models ACCOUNT --refresh`
 after setup. Second Wind uses the [Codex app server](https://learn.chatgpt.com/docs/app-server)
 over local standard input and output for account details, plan-level windows
-and models. It never reads authentication files to infer an identity.
+and models. `LIMIT` reports an exhausted window even when the identity
+matches. It never reads authentication files to infer an identity.
 An older client can fall back to login status, an interactive usage panel
 for wizard roles or a saved catalogue. Treat an unverified email as unverified.
 A role's plan and identity can change separately. The runner compares known

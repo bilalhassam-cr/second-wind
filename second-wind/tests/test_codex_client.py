@@ -54,8 +54,13 @@ for line in sys.stdin:
             account.pop("email")
         reply = {"account": account}
     elif method == "account/rateLimits/read":
-        reply = {"rateLimits": {"primary": {"usedPercent": 22, "windowDurationMins": 300,
-                                            "resetsAt": 1893499200}}, "accountId": "PRIVATE"}
+        mode = os.environ.get("FAKE")
+        reply = {"rateLimits": {"primary": {"usedPercent": 100 if mode == "spent" else 22,
+                                            "windowDurationMins": 300,
+                                            "resetsAt": int(time.time()) + 1800 if mode == "spent" else 1893499200}},
+                 "accountId": "PRIVATE"}
+        if mode == "no-limits":
+            reply = {}
     elif method == "model/list":
         assert query["params"]["includeHidden"] is False
         new = query["params"]["cursor"] == "page-two"
@@ -143,6 +148,32 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(child.returncode, 0, child.stderr)
         self.assertNotIn("PRIVATE", child.stdout)
         self.assertEqual(json.loads(child.stdout)["accounts"][0]["state"], "READY")
+
+    def test_live_limit_uses_the_same_client_and_stops_before_a_worker(self):
+        prompt = self.folder / "prompt"
+        prompt.write_text("not shared")
+        with mock.patch.dict(os.environ, FAKE="spent"):
+            result = self.cli("status", "codex", "--json")
+            self.assertEqual(result.returncode, 3, result.stderr)
+            row = json.loads(result.stdout)["accounts"][0]
+            self.assertEqual(row["state"], "LIMIT")
+            self.assertTrue(row["identity_verified"])
+            self.assertIn("resets", row["error"])
+            result = self.cli("run", "codex", "--work", "--prompt-file", str(prompt))
+            self.assertEqual(result.returncode, 75, result.stderr)
+            self.assertIn("Nothing sent", result.stderr)
+        self.assertEqual((self.folder / "requests").read_text().splitlines(),
+                         ["initialize", "initialized", "account/read", "account/rateLimits/read"] * 2)
+        self.assertFalse((self.folder / "unexpected").exists())
+        self.assertFalse((self.folder / "log").exists())
+
+    def test_no_limits_does_not_lose_the_verified_identity(self):
+        with mock.patch.dict(os.environ, FAKE="no-limits"):
+            result = self.cli("status", "codex", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["accounts"][0]["state"], "READY")
+        self.assertEqual((self.folder / "requests").read_text().splitlines(),
+                         ["initialize", "initialized", "account/read", "account/rateLimits/read"])
 
     def test_modern_check_starts_one_client_and_never_repeats_login_status(self):
         with mock.patch.object(sw.subprocess, "run", side_effect=AssertionError("second client")):
