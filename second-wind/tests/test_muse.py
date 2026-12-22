@@ -175,6 +175,15 @@ class ScreenTests(unittest.TestCase):
         self.assertEqual(self.screen.messages[2][1], '[second-wind 0a1b2c3d]\nList two jobs for March, '
                          'then show the command at https://example.com/sow.')
 
+    def test_muse_18_assistant_image_is_recognised_outside_the_conversation(self):
+        portrait = next(n for n in self.root.walk() if n.label == 'Juniper')
+        portrait.role = 'AXImage'
+        messages = next(n for n in self.root.walk() if n.desc == 'Chat messages')
+        messages.children.append(node('AXImage', desc='Another assistant'))
+        screen = mw.read_screen(self.root)
+        self.assertIn('Juniper', screen.names)
+        self.assertNotIn('Another assistant', screen.names)
+
     def test_a_drawn_reply_keeps_its_list_code_link_and_offered_options(self):
         self.assertEqual(self.screen.messages[3][1], '\n\n'.join([
             'Two jobs, both quick, and a [sowing guide](https://example.com/guide).',

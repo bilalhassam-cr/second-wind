@@ -338,7 +338,9 @@ def read_screen(root):
     screen.busy = any(node.label == "Stop" for node in buttons)
     asked = {node.label for node in inside if node.role in ("AXButton", "AXPopUpButton")}
     screen.approval = "Deny" in asked and bool(asked & ALLOW)
-    screen.names = {node.label for node in buttons if node.label}
+    # Muse 17 names the assistant on a button, Muse 18 on its picture.
+    screen.names = {node.label for node in outside
+                    if node.role in ("AXButton", "AXImage") and node.label}
     listed = False
     for node in nav.children:
         if node.role == "AXHeading":
