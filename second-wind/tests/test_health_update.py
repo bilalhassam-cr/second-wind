@@ -242,7 +242,10 @@ class UpdateTests(unittest.TestCase):
         self.author = self.root / "author"
         self.checkout = self.root / "checkout"
         self.author.mkdir()
-        for name in ("install.py", "install.sh"):
+        # A linked launcher imports swlib inside this checkout. Python can
+        # write __pycache__ there on Linux and when using a non-system Python
+        # on macOS. Include the same ignore rules that ship with the project.
+        for name in (".gitignore", "install.py", "install.sh"):
             shutil.copy2(ROOT / name, self.author / name)
         skill = self.author / "second-wind"
         skill.mkdir()
@@ -304,6 +307,10 @@ class UpdateTests(unittest.TestCase):
 
     def test_a_linked_install_moves_with_its_checkout(self):
         self.assertEqual(self.install("--link").returncode, 0)
+        cache = self.skill / "scripts" / "__pycache__"
+        cache.mkdir(exist_ok=True)
+        (cache / "reader.cpython-313.pyc").write_bytes(b"cached")
+        self.assertEqual(self.git(self.checkout, "status", "--porcelain"), "")
         self.publish("9999.02.02", "Second change")
         result = self.update("--yes")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -372,6 +379,17 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("not committed", result.stderr)
         self.assertEqual((self.checkout / "install.sh").read_text(), "# edited by hand\n")
+
+    def test_a_linked_install_protects_untracked_user_files(self):
+        self.assertEqual(self.install("--link").returncode, 0)
+        self.publish("9999.03.04", "An incoming change")
+        note = self.skill / "scripts" / "private-notes.txt"
+        note.write_text("local notes")
+        result = self.update("--yes")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("not committed", result.stderr)
+        self.assertEqual(note.read_text(), "local notes")
+        self.assertNotEqual((self.skill / "VERSION").read_text().strip(), "9999.03.04")
 
     def test_a_branch_with_no_upstream_says_so(self):
         self.install("--link")
