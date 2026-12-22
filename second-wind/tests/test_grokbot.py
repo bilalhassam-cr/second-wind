@@ -347,6 +347,56 @@ class GrokBotTests(unittest.TestCase):
         for path in self.home.glob('config*'):
             self.assertNotIn(self.env['TEST_BOT_KEY'], path.read_text())
 
+    def test_setup_cannot_change_verified_identity_or_remove_pending_bot(self):
+        before = (self.home / 'config.json').read_bytes()
+        args = ['grokbot', 'setup', '--account', 'team', '--key-env', 'TEST_BOT_KEY', '--bots', 'Research']
+        self.email = 'other@example.com'
+        self.assertIn('identity mismatch', self.cli(*args).stderr)
+        self.email = 'user@example.com'
+        self.pending = True
+        self.assertEqual(self.run_bot().returncode, 124)
+        self.assertIn('collect pending', self.cli(*args).stderr)
+        self.assertEqual((self.home / 'config.json').read_bytes(), before)
+
+    def test_corrupt_saved_state_never_redirects_or_sends(self):
+        self.assertEqual(self.run_bot().returncode, 0)
+        path = next(self.home.glob('grokbot-*.json'))
+        for bad in ('[]', '{"session": {}}', '{"open":false}'):
+            path.write_text(bad)
+            for action in ('check', 'drop', 'doctor'):
+                result = self.cli('grokbot', action)
+                self.assertIn('cursor is unreadable', result.stderr)
+                self.assertNotIn('Traceback', result.stderr)
+            self.assertEqual(self.run_bot().returncode, 2)
+            self.assertEqual(path.read_text(), bad)
+        self.assertEqual(len(self.messages), 1)
+
+    def test_check_cannot_disclose_or_consume_unread_on_identity_mismatch(self):
+        self.assertEqual(self.run_bot().returncode, 0)
+        path = next(self.home.glob('grokbot-*.json'))
+        state = json.loads(path.read_text())
+        state.update(unread=['private checkpoint'], open=True)
+        path.write_text(json.dumps(state))
+        self.email = 'other@example.com'
+        result = self.cli('grokbot', 'check')
+        self.assertEqual(result.returncode, 124)
+        self.assertNotIn('private checkpoint', result.stdout + result.stderr + self.logs())
+        self.assertEqual(json.loads(path.read_text()), state)
+        self.email = 'user@example.com'
+        self.assertIn('private checkpoint', self.cli('grokbot', 'check').stdout)
+        self.assertEqual(json.loads(path.read_text())['unread'], [])
+
+    def test_refuse_a_different_session_for_the_same_bot(self):
+        self.assertEqual(self.run_bot().returncode, 0)
+        path = next(self.home.glob('grokbot-*.json'))
+        state = json.loads(path.read_text())
+        state['session']['id'] = 'another-conversation'
+        path.write_text(json.dumps(state))
+        result = self.run_bot()
+        self.assertIn('session changed', result.stderr)
+        self.assertEqual(len(self.messages), 1)
+        self.assertEqual(json.loads(path.read_text()), state)
+
     def test_invalid_setup_and_account_are_refused_before_http(self):
         result = self.cli('grokbot', 'setup', '--key-env', 'TEST_BOT_KEY',
                           '--bots', 'Assistant,assistant')

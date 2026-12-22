@@ -1220,10 +1220,12 @@ class GrokBot:
 
     def session(self, bot, deadline=None):
         result = self.request("/v0/grokbot/sessions", {"name": bot}, deadline)
-        if not result.get("id") or result.get("latestUpdatedSeq") is None:
+        if (not isinstance(result.get("id"), str) or not result["id"].strip() or
+                not re.fullmatch(r"-1|[0-9]{1,30}", str(result.get("latestUpdatedSeq")))):
             raise WindError("Grok Bot malformed session response")
         created = result.get("createdAtMs")
         if str(result["latestUpdatedSeq"]) == "-1" and (created is None or
+                not isinstance(created, (int, float, str)) or not math.isfinite(float(created)) or
                 abs(time.time() * 1000 - float(created)) < 120000):
             raise WindError("Cursor created an empty bot under that name; the configured name probably "
                             "does not match the app. You may want to delete the empty bot in the app.")
@@ -1302,6 +1304,21 @@ def grokbot_state(profile, bot):
     return home_dir() / ("grokbot-" + hashlib.sha256(identity.encode()).hexdigest() + ".json")
 
 
+def load_grokbot_state(path):
+    """Fail closed on a damaged delivery marker, including valid JSON of the wrong type."""
+    try:
+        state = json.loads(path.read_text())
+        session, cursor = state["session"], state["cursor"]
+        if (isinstance(session, dict) and isinstance(session.get("id"), str) and session["id"].strip()
+                and re.fullmatch(r"-1|[0-9]{1,30}", str(cursor))
+                and isinstance(state.get("workspace"), str) and type(state.get("open")) is bool
+                and isinstance(state.get("unread"), list) and all(isinstance(x, str) for x in state["unread"])):
+            return state
+    except (KeyError, TypeError, ValueError):
+        pass
+    raise WindError("saved bot cursor is unreadable. Inspect its local state before sending.")
+
+
 def grokbot_readiness(profile, bot):
     """A valid API key is insufficient evidence of a working chat route.
 
@@ -1315,15 +1332,11 @@ def grokbot_readiness(profile, bot):
     if not path.exists():
         status["subscriptionType"] = "Grok Bot (identity only, chat untested)"
         return status
-    try:
-        state = json.loads(path.read_text())
-        session, cursor = state["session"], state["cursor"]
-        if not isinstance(session, dict) or not session.get("id") or not isinstance(cursor, (int, str)):
-            raise ValueError
-    except (KeyError, TypeError, ValueError):
-        raise WindError("saved bot cursor is unreadable. Inspect its local state before sending.") from None
-    page = client.page(session, cursor, deadline)
-    if not isinstance(page.get("entries"), list) or page.get("latestUpdatedSeq") is None:
+    state = load_grokbot_state(path)
+    page = client.page(state["session"], state["cursor"], deadline)
+    seq = str(page.get("latestUpdatedSeq"))
+    if (not isinstance(page.get("entries"), list) or not re.fullmatch(r"-1|[0-9]{1,30}", seq) or
+            int(seq) < int(state["cursor"])):
         raise WindError("Grok Bot returned no readable conversation page")
     status["subscriptionType"] = "Grok Bot (chat readable)"
     if state.get("open") or state.get("unread"):
@@ -1438,14 +1451,18 @@ def run_grokbot(args, config, profile):
             deadline = started + timeout
             output, settled = "", False
             state_path = grokbot_state(profile, bot)
+            previous = None
             if state_path.exists():
-                previous = json.loads(state_path.read_text())
+                previous = load_grokbot_state(state_path)
                 if previous.get("unread"):
                     raise WindError("unread replies from the last run; run check first")
                 if previous.get("open"):
                     raise WindError("an earlier message has not been collected; run check first")
             status = client.identity(deadline)
             session, _ = client.session(bot, deadline)
+            if previous and (session["id"] != previous["session"]["id"] or
+                             int(session["latestUpdatedSeq"]) < int(previous["cursor"])):
+                raise WindError("Grok Bot session changed or moved backwards. Inspect the bot before sending.")
             _, cursor, settled = client.collect(session, str(session["latestUpdatedSeq"]), deadline, confirm=False)
             if not settled:
                 raise WindError("Grok Bot did not become idle")
@@ -1560,7 +1577,7 @@ def check_grokbot(args):
             locks.enter_context(conversation_lock(state_path.name, "Grok Bot"))
             if not state_path.exists():
                 raise WindError("no saved cursor for this bot; use read for recent conversation")
-            state = json.loads(state_path.read_text())
+            state = load_grokbot_state(state_path)
             client = GrokBot(profile)
             status = client.identity(started + args.wait)
             unread = list(state.get("unread", []))
@@ -1582,7 +1599,9 @@ def check_grokbot(args):
             phase, diagnostics = ("error" if state is not None else "usage"), (client.scrub(exc) if client else str(exc)) + "\n"
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         signal.signal(signal.SIGINT, signal.SIG_IGN)
-        texts = "\n\n".join(state.get("unread", [])) if state else ""
+        # A failed identity check must neither reveal nor consume a reply
+        # checkpointed by the previously verified account.
+        texts = "\n\n".join(state["unread"]) if state and phase not in ("error", "interrupted") else ""
         outcomes = {
             "usage": (2, ""),
             "unconfirmed": (124, "no reply or active turn observed yet. Check again later. Never resend.\n"),
@@ -1609,7 +1628,7 @@ def check_grokbot(args):
                                texts, code, started, diagnostics, bot, delivery=delivery)
             elif diagnostics:
                 print(diagnostics.rstrip(), file=sys.stderr)
-            if client and state and phase != "interrupted":
+            if client and state and phase not in ("error", "interrupted"):
                 state["unread"] = []
                 if phase == "settled":
                     state["open"] = False
@@ -1647,12 +1666,24 @@ def command_grokbot(args):
         existing = data.setdefault("accounts", {}).get(name)
         if existing and existing.get("kind") != "grokbot":
             raise WindError("account name belongs to another client kind")
+        if existing:
+            # Keep a prior verification pin even when changing the key source.
+            if existing.get("expected_email"):
+                profile["expected_email"] = existing["expected_email"]
+            if not args.label:
+                profile["label"] = existing.get("label") or profile["label"]
+            for old_bot in existing.get("bots", []):
+                path = grokbot_state({"_role": name}, old_bot)
+                if old_bot not in bots and path.exists():
+                    state = load_grokbot_state(path)
+                    if state["open"] or state["unread"]:
+                        raise WindError("collect pending replies before removing or renaming a bot")
         data["accounts"][name] = profile
         checked = account(normalise_config(data), name)
         profile["default_bot"] = grokbot_name(checked, profile["default_bot"])
         profile["expected_email"] = GrokBot(checked).identity()["email"]
         write_config(data)
-        print("Grok Bot account configured: " + name)
+        print(f"Grok Bot account configured: {name}. Identity verified. Chat access untested.")
         return 0
     if args.action == "check":
         return check_grokbot(args)
@@ -1678,7 +1709,7 @@ def command_grokbot(args):
         path = grokbot_state(profile, bot)
         with conversation_lock(path.name, "Grok Bot"):
             if path.exists():
-                data = json.loads(path.read_text())
+                data = load_grokbot_state(path)
                 if data.get("unread"):
                     raise WindError("collect unread replies with check before closing the local job")
                 data["open"] = False

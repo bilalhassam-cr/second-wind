@@ -425,31 +425,32 @@ def setup(args):
     cfg = dict(version=1, source_account=args.source, bots=bots, accounts=accounts,
                roots=roots, modes=['review', 'work'] if args.allow_work else ['review'],
                timeout=args.timeout, interval=args.interval, reply_chars=24000)
-    with lock():
-        db = database()
-        previous = None
+    with lock(), contextlib.closing(database()) as db:
         if path.exists():
             previous = settings()
             if previous['source_account'] != cfg['source_account']:
                 raise sw.WindError('source account cannot change while persistent bridge history exists')
-            shutil.copy2(path, directory() / ('config-backup-' + uuid.uuid4().hex + '.json'))
+            if (db.execute("SELECT 1 FROM jobs WHERE status IN ('queued', 'running') LIMIT 1").fetchone() or
+                    db.execute("SELECT 1 FROM outbox WHERE status='pending' LIMIT 1").fetchone()):
+                raise sw.WindError('bridge has unfinished jobs or replies. Inspect bridge status before replacing policy.')
         client = sw.GrokBot(profile)
         client.identity()
         # Updating permissions must not ingest historical commands, especially
         # those that arrived while a bot was disabled. Verify all cursors
         # before replacing any, keeping the old policy on lookup failure.
         sessions = {bot: client.session(bot)[0] for bot in bots}
+        if path.exists():
+            shutil.copy2(path, directory() / ('config-backup-' + uuid.uuid4().hex + '.json'))
         with db:
             for bot, session in sessions.items():
-                old = db.execute('SELECT session FROM cursors WHERE bot=?', (bot,)).fetchone()
+                old = db.execute('SELECT session, cursor FROM cursors WHERE bot=?', (bot,)).fetchone()
                 if old and json.loads(old['session'])['id'] != session['id']:
                     raise sw.WindError('the bot session changed. Refusing to redirect saved conversations.')
+                if old and int(session['latestUpdatedSeq']) < int(old['cursor']):
+                    raise sw.WindError('the bot cursor moved backwards. Existing policy retained.')
                 db.execute('INSERT OR REPLACE INTO cursors VALUES (?,?,?)',
                            (bot, json.dumps({'id': client.scrub(session['id'])}), str(session['latestUpdatedSeq'])))
-            if previous:
-                db.execute("UPDATE jobs SET status='cancelled' WHERE status='queued'")
-        write_json(path, cfg)
-        db.close()
+            write_json(path, cfg)
     print(json.dumps(cfg, indent=2))
 
 
@@ -551,7 +552,7 @@ def command(args):
             profile.pop('api_key_env', None)
             profile['api_key_file'] = os.environ['SW_BRIDGE_KEY_FILE']
         client = sw.GrokBot(profile)
-        client.identity()
+        verified_until = 0
         stopped = False
         def stop(signum, frame):
             nonlocal stopped
@@ -563,10 +564,16 @@ def command(args):
         try:
             while True:
                 try:
+                    # A rejected or offline identity must use the same bounded
+                    # backoff as a broken chat route, including at startup.
+                    if time.monotonic() >= verified_until:
+                        client.identity()
+                        verified_until = time.monotonic() + 900
                     tick(db, cfg, client)
                     failures, last_error = 0, None
                     write_json(directory() / 'heartbeat.json', {'pid': os.getpid(), 'state': 'polling', 'at': time.time()})
                 except (sw.WindError, OSError, ValueError) as exc:
+                    verified_until = 0
                     failures += 1
                     error = client.scrub(str(exc))
                     write_json(directory() / 'heartbeat.json', {'pid': os.getpid(), 'state': 'error',

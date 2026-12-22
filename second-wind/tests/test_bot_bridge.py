@@ -174,6 +174,25 @@ else:
         self.assertEqual(self.invocations(), [])
         self.assertEqual(self.rows('jobs'), [])
 
+    def test_policy_change_never_discards_queued_jobs_or_undelivered_replies(self):
+        args = ['bridge', 'setup', '--replace', '--source', 'team', '--bot', 'Assistant',
+                '--allow-account', 'worker', '--root', str(self.root)]
+        before = (self.home / 'bridge/config.json').read_bytes()
+        self.request()
+        self.request(id='second', session='second')
+        self.send_failure = 503
+        self.poll()
+        self.assertIn('queued', [row['status'] for row in self.rows('jobs')])
+        self.assertIn('unfinished', self.cli(*args).stderr)
+        self.poll()
+        self.assertEqual(len(self.invocations()), 2)
+        self.assertIn('unfinished', self.cli(*args).stderr)
+        self.assertEqual((self.home / 'bridge/config.json').read_bytes(), before)
+        self.send_failure = 0
+        self.poll()
+        self.assertEqual(len(self.messages), 2)
+        self.assertEqual(self.cli(*args).returncode, 0)
+
     def test_uncertain_send_reuses_message_id(self):
         self.request()
         self.drop_send = True
@@ -234,6 +253,9 @@ else:
         self.assertNotEqual(proc.returncode, 0)
         self.assertEqual(self.invocations(), [])
         self.assertNotIn('Traceback', proc.stderr)
+        beat = json.loads((self.home / 'bridge/heartbeat.json').read_text())
+        self.assertEqual(beat['state'], 'error')
+        self.assertGreater(beat['retry_seconds'], 10)
 
     def test_native_metadata_private_and_plain_reply(self):
         prompt = self.root / 'direct.txt'
