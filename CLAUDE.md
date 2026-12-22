@@ -1,44 +1,33 @@
-# second-wind
+# Second Wind
 
-A publishable skill for Claude Code and Codex. Everything here ships to strangers, so two rules
-govern the repo.
+Shared contributor guidance lives in [AGENTS.md](AGENTS.md). See
+[TESTING.md](TESTING.md) for the test matrix and [the skill](second-wind/SKILL.md)
+for the instructions that reach an installed host.
 
-## Hard constraints
+## Working principles
 
-- **No personal data.** No real names, email addresses, employers, account
-  identifiers or machine-specific paths in any file. Config carries all of that at
-  runtime. Check before every commit: `grep -riE '<your-name>|<your-domain>' .`
-  The reader fixtures use `user@example.com`; keep that exclusion in the CI grep.
-- **Nothing that resembles a relay.** This runs official clients, one sign-in per
-  account. Grok Bot is the exception: it has no client to run and uses Cursor's
-  API with the user's own Cursor API key, created by the user, never a session
-  or OAuth token. One account per key, with no relay or multiplexing.
-  Muse has no client either: its official app is driven through its own window
-  by the macOS Accessibility interface, with the app's one sign-in.
-  Do not add token multiplexing, proxying or anything that presents one
-  endpoint spending several subscriptions. That is the architecture that draws
-  enforcement, and it would make the tool unpublishable.
-- **Never read an OAuth token.** Usage comes from driving the vendor's own client
-  and parsing its panel. Anthropic's February 2026 policy forbids using consumer
-  OAuth tokens in any other tool. Slower is the price and it is the right price.
-- **Failover hands over at a task boundary and says so.** Never silent, never
-  mid-request. If you change that, you change what the tool is.
-- **Readers never press a key at a dialog they do not recognise.** They stop and
-  report `TRUST PROMPT`. Every keystroke is gated on a matched screen string, not
-  on elapsed time.
-- **Verify by test, not by reading.** Every claim in the README about behaviour
-  was reproduced on a real machine. Keep it that way.
-- British English, no em dashes.
+- Use synthetic identities, fixtures and paths in public files. Keep private
+  configs, session text, real addresses and diagnostic logs local.
+- Use each vendor's supported client with an isolated sign-in. Never extract
+  or reuse OAuth credentials. Codex exposes structured reads on local stdio.
+  Muse uses the Mac app's window. The optional Grok Bot connection uses a
+  dedicated user key. It can authenticate even when the conversation
+  endpoint is unavailable.
+- Keep profiles separate. Announce handovers at task boundaries. A timeout
+  or uncertain receipt from a remote assistant is a reason to check delivery
+  before trying again.
+- Never accept a trust prompt or app approval from a reader. Gate keystrokes
+  on the current screen and test changed client layouts using redacted
+  fixtures. Mark limitations honestly when a live check is unavailable.
+- Use British English and avoid em dashes.
 
 ## Layout
 
-`second-wind/` is the installable skill. `install.sh` copies it into a skills
-directory, or symlinks it with `--link` when you are editing it; both set the
-executable bit on the shell scripts, `setup.py` and the hooks, which Claude Code
-runs by absolute path. Nothing else needs one: the rest is imported by python3. `examples/` and
-`README.md` are for GitHub only. Tests are `python3 -m unittest discover -s
-second-wind/tests`, and CI runs them alongside compileall, shellcheck and the
-policy greps.
+`second-wind/` is the single skill installed in either or both hosts.
+`./wind` and the private launcher run `scripts/second_wind.py`. The
+installer keeps links linked and backs up copies it replaces. Treat a linked
+checkout as live. Use an isolated worktree and a temporary home for tests.
+Keep the shell entry points, Python launcher and Claude hooks executable.
 
 ## Known traps this code already handles
 
@@ -46,8 +35,11 @@ Do not "simplify" these away; each cost real debugging time.
 
 - Grok Bot session lookup by name creates an empty bot when the name does not
   match the app. Refuse a newly created session before sending.
-- Grok Bot routes answer on api.cursor.com and return 404 on api2. Cursor
-  withdrew the official client from `@grok/agent-sdk` 0.2.29 on 23 October 2026.
+- Older Grok Bot conversation routes can now return HTTP 404 on the
+  original host even with a valid identity. Probe only a saved route. Keep
+  unread state, back off on failure and offer an unsent app draft.
+  `bridge poll` and a service restart can pick up real work.
+
 - Grok Bot can return null `queued` and `inFlight`. Treat them as zero and false.
   A slow-starting bot can report idle before picking up a message; no reply
   without a busy turn means collect with `check`, never resend.
@@ -55,10 +47,14 @@ Do not "simplify" these away; each cost real debugging time.
 - A sign-in completes against whichever account the browser already holds and ignores `--email`.
 - `jq '.x // empty'` returns empty for `false`. Booleans need `cfgbool`.
 - `${1#~/}` tilde-expands the pattern. Quote it: `${1#"~/"}`.
-- `codex login status` writes to stderr.
-- `--approve-for-me` cannot be combined with `-s`.
-- Codex needs `-o <file>` for its final message: without it the reply is buried in
-  a whole session transcript, and filtering that transcript hides real errors.
+- Prefer `codex app-server --listen stdio://` for sign-in, plan, rate limits
+  and live models. The timed reader uses the client's local model cache.
+  `codex login status` writes to stderr and cannot prove an account address.
+- Keep `-o <file>` for the final message. In review mode use `-s read-only`
+  and disable the additional surfaces the client can run outside that sandbox.
+  Ordinary work uses `--approve-for-me`, which also selects workspace-write.
+  Do not combine it with `-s`.
+
 - Codex 0.152.1 shows a directory-trust modal in an unknown directory, and on a
   trusted one spends ten to forty seconds starting MCP servers before it accepts
   `/status`. Setup pre-trusts the workdir; the reader waits rather than typing.
@@ -71,11 +67,10 @@ Do not "simplify" these away; each cost real debugging time.
 - Never set `XAI_API_KEY` for Grok Build; it bills the separate developer API.
 - Cursor's `--trust` is not read-only, and its installer takes the `agent` name.
 - macOS has no `timeout(1)`; the runner has its own watchdog.
-- A Codex worker is sandboxed and cannot launch a browser, because the runner
-  passes a sandbox flag on the command line in both modes and that overrides
-  `sandbox_mode`. The guard is decided from the flags, not measured, and nothing
-  launches a browser to find out. The one exception is a role with
-  `full_access: true` in work mode, which runs with no sandbox and no guard.
+- Browser guidance is part of the prompt for sandboxed Codex calls. It is
+  advisory. Only an explicit work profile with `full_access: true` opts out
+  of the sandbox. A review stays restricted regardless of profile.
+
 - macOS `/bin/sh` cannot parse a bare `)` in a `case` pattern inside `$( )`. The
   script still runs, and every line after the substitution in that block is
   silently lost. Compute the value into a variable first.
@@ -94,8 +89,8 @@ Do not "simplify" these away; each cost real debugging time.
 - Codex renamed its Pro plans in 0.158 and again in 0.160, and a bare "Pro" has
   meant two plans. The reader stores each plan under its first name
   (`plan_name`); taken as printed, every pinned Pro Lite read as a sign-in
-  change. Behind its background server the panel names no address, so a Codex
-  reading's account is unknown.
+  change. A legacy panel may omit the address. The app-server reader can
+  verify the signed-in account and plan directly.
 - Skip on the Codex update dialog leaves an "Update available!" notice above
   the input line. The words outlive the dialog, so a dialog is answered only
   while the input line is off screen; answering the words typed "22" into the
@@ -124,6 +119,10 @@ Do not "simplify" these away; each cost real debugging time.
   Right only while nothing of the Usage tab is on screen: Right from a tab
   still loading moved it on to Config and Status.
 
+- Muse 18 can expose the assistant as a portrait rather than a button.
+  Check the composer, side chat and approval state again before Send.
+  Persist the turn tag first. A detached receipt confirms the prompt became
+  visible. Only `muse check` collects its later reply. Never auto-resend.
 - Muse draws a message near the visible part of the chat in full, as nested
   groups with no word for who said it except "You:" on the user's, and one far
   above it as a single line beginning "User message: " or "Assistant message: ".
@@ -163,9 +162,10 @@ Do not "simplify" these away; each cost real debugging time.
   `login.keychain-db` placed in the home cannot be unlocked by password. agy
   uses its own file storage in an SSH session, so separate-home accounts run
   with `SSH_CONNECTION` set (`swlib.antigravity_home_env`).
-- `agy -p /usage --output-format json` answers headless with every quota pool
-  and costs no tokens, so it is the usage reader. Never probe agy's local
-  server or reuse its OAuth client for quota: Google's terms warn against it.
+- Detect `agy login --status` and `agy usage --json` from help. Use the
+  older headless `/usage` command only for clients lacking structured usage.
+  Preserve the separate home and a closed stdin pipe on both paths.
+
 - agy 1.5.3 decides from stdin alone whether it may start its browser sign-in.
   When silent auth fails (offline, or a token it cannot refresh) and stdin is
   not a pipe, print mode opens accounts.google.com in the browser and waits a
@@ -181,9 +181,11 @@ Do not "simplify" these away; each cost real debugging time.
 - Google retired Gemini 4 Argon and 3.8 Flash on 30 November 2026 and every
   job to both Antigravity accounts failed while health said FINE. `models.py`
   now reads every account's model list; health flags a retired model.
-- A Claude alias resolves inside the client. Claude Code 2.1.312 still sent
-  `fable` to Fable 5.1 when Fable 5.2 answered by its exact id, so the newest
-  model is found by asking for the next id, never from the alias.
+- A Claude alias can resolve to an earlier model. Read `/model` for names
+  and update notices without selecting anything. An opt-in prompt verifies
+  an exact ID. Never invent the next version or derive an ID from a label.
+  For any client, menu order alone says nothing about release dates.
+
 - `agy --log-file` is a global flag: `agy models --log-file X` is refused.
 - Codex's models_cache.json is rewritten only when the client fetches, so its
   own `fetched_at` is the list's age, not the time the file was read.
@@ -217,8 +219,9 @@ Do not "simplify" these away; each cost real debugging time.
 - Pruning matches the exchange file name. The log folder is the user's choice.
 - The suite may run inside a Claude Code session, which sets
   `CLAUDE_CODE_SESSION_ID`. A test that runs `route.py` drops it.
-- The installed skill on the author's machine is a link to this checkout, so
-  an edit here is live at once. Work on a branch does not change that.
+- If a linked checkout was pulled by an older updater, run the incoming
+  installer for the selected hosts. It restores the launcher and an existing
+  usage-reader mirror. It does not restart the Grok Bot worker.
 
 ## Both harnesses
 

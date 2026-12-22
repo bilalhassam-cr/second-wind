@@ -8,6 +8,9 @@ keeps a private record of the result. You decide when to hand work over.
 
 [First review](#your-first-review) · [Upgrade](#already-using-second-wind) · [Account setup](second-wind/references/getting-started.md) · [Muse and Grok Bot](second-wind/references/assistants.md) · [Changes](CHANGELOG.md)
 
+For a walkthrough, open [the interactive setup guide](site/index.html) in a browser
+from your local checkout. On macOS use `open site/index.html`. It works offline.
+
 ## Your first review
 
 You need Python 3.9 or newer, Git, and one supported client signed in to the
@@ -115,8 +118,9 @@ from its upstream. See [upgrade and recovery](second-wind/references/getting-sta
 A sign-in is `READY` when the expected identity matches. `AUTH` means the client
 reports a sign-in but the expected identity is unverified. `LIMIT` means Codex
 reported an exhausted plan window. Keep that profile idle until its reset.
-Treat `BLOCKED` or `NOT READY` as a stop. A sign-in alone cannot prove that a
-request will succeed.
+Treat `BLOCKED` or `NOT READY` as a stop. `status` exits with 3 if there are
+no accounts or any selected account is blocked, unavailable or exhausted.
+Check the individual states in JSON. `AUTH` alone can return 0.
 
 Use `--model` and `--effort` on `run` for one task. Model availability and
 effort levels vary by account, plan and client version. For a single Claude

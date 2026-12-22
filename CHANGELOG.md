@@ -1,5 +1,66 @@
 # Changelog
 
+## 2.0.0 · 22 December 2026
+
+### Start here
+
+* Run `./wind` for an offline overview of your accounts, pending replies
+  and next steps. The [setup guide](site/index.html) builds the commands
+  for a first install or an upgrade. Open it locally in your browser.
+* `init` and `add` record an existing sign-in. `login` targets one profile.
+  New configurations default to review. `run --dry-run` previews a task
+  without sending it. Use `--prompt-file -` to read from standard input.
+* New Codex installs use the shared skills directory. Existing Codex paths
+  and linked installs stay in place. Both hosts get the same launcher.
+  The installer refreshes an existing private reader folder and the updater
+  detects partial upgrades. See the [upgrade steps](README.md#already-using-second-wind).
+* Version 4 account files work as they are. Preview a version 2 or 3 upgrade
+  with `./wind upgrade-config --dry-run`. Applying it keeps a private backup.
+  Existing work and full-access selections deserve a check before first use.
+
+### Clients and models
+
+* Codex reads identity, plan, allowance and available models through its
+  app server. Separate homes keep separate choices. Account and plan
+  mismatches stop a handoff. `LIMIT` reports an exhausted window and a
+  known reset. A spent account stops before a worker starts.
+* `models` supports account-specific effort, explicit overrides and `--reset`.
+  Claude Code can show its native model menu and update notices without a
+  model request. Testing exact IDs with `--probe-claude` uses allowance.
+  Second Wind's optional picker preserves native choices and leaves a custom
+  picker alone.
+* Antigravity uses the client's structured usage output where available.
+  Independent homes, counters and login checks work across named profiles.
+  The summary and Claude panel include named accounts.
+* Status checks run concurrently. Terminal readers reuse unchanged screens
+  and stop waiting once the client exits. Repeated delegations avoid
+  rescanning the exchange directory on every call.
+
+### Assistants and recovery
+
+* Muse recognises current Mac send controls and checks the conversation,
+  draft and approval state again before sending. Reads have bounded waits.
+  An immediate reply, delayed stream or interrupted collection can be
+  recovered with `muse check`. `--detach` reports pending delivery.
+* Grok Bot checks the saved conversation as well as the key. An HTTP 404
+  on that route still blocks automatic delivery. The reverse bridge keeps
+  queued jobs and unsent results and slows down repeated failed requests.
+* Both assistants have `doctor` and local `draft` commands. A draft needs
+  manual delivery. A receipt alone does not establish a completed reply.
+  See [assistant recovery](second-wind/references/assistants.md).
+
+### Reliability and privacy
+
+* Setup preserves aliases, account settings and symlinked configuration.
+  Concurrent edits stop stale writes. A per-account access choice stays
+  with that profile. Chat-specific routing fails closed on ambiguous IDs.
+* Client environments exclude unrelated provider credentials. Codex review
+  restricts extensions and external tools. A hung helper can no longer keep
+  the runner waiting indefinitely on inherited output pipes.
+* `history` separates failures, incomplete calls and pending handoffs from
+  replies. Shared summaries obscure custom profile names. Keep raw JSON,
+  personal notes and draft links private.
+
 ## 2026.11.10
 
 Found by a review of the whole tool on 10 November 2026, with independent
