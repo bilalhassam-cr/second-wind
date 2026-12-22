@@ -542,6 +542,28 @@ class ProviderKeyTests(unittest.TestCase):
         self.assertIn("--strict-mcp-config", self.seen["argv"])
 
 
+class TerminalLifecycle(unittest.TestCase):
+    def test_an_exited_client_leaves_no_timeout_and_keeps_its_last_frame(self):
+        screen = ptyreader.Screen(["unused"])
+        screen.chunks.append((time.time(), b"one"))
+        self.assertIs(screen.display, screen.display)
+        self.assertEqual(screen.text, "one")
+        screen.chunks.append((time.time(), b" two"))
+        screen.closed = True
+        screen.pump = lambda *args: self.fail("polled a closed terminal")
+        self.assertEqual(screen.first_of({"there": "two"}), "there")
+        self.assertIsNone(screen.first_of({"gone": "three"}))
+        self.assertTrue(screen.wait_for(present=["one two"], quiet=30))
+        self.assertFalse(screen.wait_for(present=["absent"]))
+        self.assertEqual(screen.display[0].strip(), "one two")
+        screen.send(b"no descriptor")
+
+    def test_unfamiliar_terminal_parameters_do_not_break_a_read(self):
+        raw = b"A\x1b[?1CB\x1b[1;4GC\x1b[" + b"9" * 5000 + b"CD"
+        self.assertIn("D", ptyreader.clean(raw))
+        self.assertIn("D", ptyreader.render(raw)[0])
+
+
 class ReaderIsolation(unittest.TestCase):
     def test_pty_cannot_see_parent_state_or_start_another_refresh(self):
         # Run the real PTY in a clean, single-threaded process as the CLI does.

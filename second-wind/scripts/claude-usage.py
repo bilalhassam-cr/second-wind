@@ -300,7 +300,7 @@ def menu_frames(screen, left, type_when_clear):
     """Observe /model. Move up from the first row once to see update
     notices at the bottom. Never confirm, choose or persist a model."""
     frames = []
-    while True:
+    while not screen.closed:
         chance = left(0.15)
         if chance is None:
             break
@@ -424,7 +424,7 @@ def read_screen(config_dir, cwd, budget, menu=False):
             if chance is None:
                 break
             screen.wait_for(present=[USED], quiet=1.0, timeout=chance)
-            if not re.search(REFRESHING, screen.display[0]):
+            if screen.closed or not re.search(REFRESHING, screen.display[0]):
                 break
         if re.search(STALE, screen.text, re.I) or \
                 re.search(UNREACHABLE, screen.text, re.I):

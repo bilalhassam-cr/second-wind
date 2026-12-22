@@ -26,6 +26,12 @@ _SEQ = re.compile(
 )
 
 
+def _coordinate(value):
+    # A split or extended escape sequence may have several parameters,
+    # a private flag, or no number at all. Never parse an unbounded integer.
+    return int(value) if len(value) <= 7 and value.isdigit() else 0
+
+
 def clean(raw):
     """Bytes off the PTY to plain text. Colour codes go; a horizontal cursor
     move becomes spaces, because these clients lay a panel out by jumping the
@@ -39,9 +45,9 @@ def clean(raw):
             start = out.rindex(b"\n") + 1
         final = hit.group(3)
         if final == b"C":
-            out += b" " * min(int(hit.group(1) or 1), 200)
+            out += b" " * min((_coordinate(hit.group(1)) or 1), 200)
         elif final == b"G":
-            gap = int(hit.group(1) or 1) - 1 - (len(out) - start)
+            gap = (_coordinate(hit.group(1)) or 1) - 1 - (len(out) - start)
             out += b" " * (gap if 0 < gap < 200 else 1)
         elif final in (b"A", b"B", b"E", b"F", b"H", b"d"):
             out += b"\n"
@@ -270,7 +276,7 @@ class _Terminal:
                     elif mode == "7":
                         self.autowrap = final == "h"
             return
-        nums = [int(n) if n.isdigit() else 0 for n in params.split(";")]
+        nums = [_coordinate(n) for n in params.split(";")]
         first = nums[0]
         count = first or 1
         line = self.cells[self.row]
@@ -343,6 +349,7 @@ class Screen:  # a client running on a PTY, and the text it has painted
         self.pid = self.fd = None
         self.chunks, self.closed = [], False
         self.reader_home = None
+        self._frame = self._plain = self._rendered = None
 
     def start(self):
         import swlib
@@ -384,27 +391,43 @@ class Screen:  # a client running on a PTY, and the text it has painted
             else:
                 self.closed = True
 
+    def _sync_frame(self):
+        # The readers may inspect the same PTY output for a prompt, a
+        # dialog and several counters. Decode each view just once per paint.
+        stamp = (len(self.chunks), self.chunks[-1] if self.chunks else None,
+                 self.rows, self.cols)
+        if stamp != self._frame:
+            self._frame = stamp
+            self._plain = self._rendered = None
+
     @property
     def text(self):
-        return clean(b"".join(chunk for _, chunk in self.chunks))
+        self._sync_frame()
+        if self._plain is None:
+            self._plain = clean(b"".join(chunk for _, chunk in self.chunks))
+        return self._plain
 
     @property
     def display(self):
         """What the screen shows now, and whether the client is drawing full
         screen: see render."""
-        return render(b"".join(chunk for _, chunk in self.chunks),
-                      self.rows, self.cols)
+        self._sync_frame()
+        if self._rendered is None:
+            self._rendered = render(b"".join(chunk for _, chunk in self.chunks),
+                                    self.rows, self.cols)
+        return self._rendered
 
     def first_of(self, patterns, timeout=30.0):
         """The key of the first pattern to appear, or None on the timeout."""
         end = time.time() + timeout
         while True:
-            self.pump(0.4)
+            if not self.closed:
+                self.pump(budget_left(end, 0.4))
             text = self.text
             for key, pattern in patterns.items():
                 if re.search(pattern, text, re.I):
                     return key
-            if time.time() >= end:
+            if self.closed or time.time() >= end:
                 return None
 
     def wait_for(self, present=(), absent=(), timeout=30.0, window=3.0, quiet=0.0):
@@ -414,19 +437,22 @@ class Screen:  # a client running on a PTY, and the text it has painted
         times a second, so silence is the sign it is ready."""
         end = time.time() + timeout
         while True:
-            self.pump(0.4)
+            if not self.closed:
+                self.pump(budget_left(end, 0.4))
             text = self.text
             cut = time.time() - window
-            fresh = clean(b"".join(c for at, c in self.chunks if at >= cut))
+            fresh = clean(b"".join(c for at, c in self.chunks if at >= cut)) if absent else ""
             idle = self.chunks and time.time() - self.chunks[-1][0] >= quiet
-            if (not quiet or idle) and \
+            if (self.closed or not quiet or idle) and \
                     all(re.search(p, text, re.I) for p in present) and \
                     not any(re.search(p, fresh, re.I) for p in absent):
                 return True
-            if time.time() >= end:
+            if self.closed or time.time() >= end:
                 return False
 
     def send(self, data):
+        if self.closed:
+            return
         try:
             os.write(self.fd, data)
         except OSError:

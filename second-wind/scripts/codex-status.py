@@ -339,13 +339,14 @@ def read_screen(cwd, budget, env_set=None, env_drop=("OPENAI_API_KEY",)):
         label can arrive without ever being painted whole."""
         end = time.time() + timeout
         while True:
-            screen.pump(0.4)
+            if not screen.closed:
+                screen.pump(ptyreader.budget_left(end, 0.4))
             for key, pattern in patterns.items():
                 if count(pattern) > before.get(key, 0):
                     return key
             if usable and has_limits(parse_panel(panel_text(screen))):
                 return "panel"
-            if time.time() >= end:
+            if screen.closed or time.time() >= end:
                 return None
 
     def ask_status():
