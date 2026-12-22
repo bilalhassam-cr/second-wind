@@ -344,9 +344,10 @@ same way. It compares the claude on PATH with the builds of Claude Code the
 Claude desktop app has downloaded and finished checking. `BEHIND` gives the line
 for however that claude was installed: the npm that installed it, `brew upgrade
 claude-code`, or `claude install <version>` for the native build, because
-`claude update` only moves to the newest build on its channel. The presets name
-exact models rather than aliases, so an old client refuses one instead of
-quietly running an older model.
+`claude update` only moves to the newest build on its channel. Run
+`second-wind models NAME --refresh` for a single Claude profile to see
+update notices in the native menu. Check `/model` directly if the list is
+partial. Menu labels alone never become model IDs in a route.
 
 ## A route seems to apply to the wrong chat
 

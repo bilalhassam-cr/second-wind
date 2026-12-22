@@ -43,7 +43,9 @@ pending deliveries and appropriate next steps.
   cannot prove. Never read, copy or request raw OAuth credentials.
 * **Usage and models**. `usage [ACCOUNT]` and `models [ACCOUNT]` read saved
   data. Add `--refresh` for current readings. Use the chosen account's model
-  list and supported efforts. Claude probes spend allowance. Require explicit
+  list and supported efforts. For one Claude profile `models NAME --refresh`
+  reads `/model` without a request. Treat these as display labels only. Never
+  infer IDs from them. Claude probes spend allowance. Require explicit
   permission for `--probe-claude` or scheduled probing. Persistent `--set`,
   `--reset` and pin changes require user intent. Never silently switch profiles.
 

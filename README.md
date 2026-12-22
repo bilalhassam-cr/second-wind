@@ -113,9 +113,11 @@ reports a sign-in but the expected identity is unverified. Treat `BLOCKED` or
 `NOT READY` as a stop. A sign-in alone cannot prove that a request will succeed.
 
 Use `--model` and `--effort` on `run` for one task. Model availability and
-effort levels vary by account, plan and client version. Claude discovery uses
-real prompts, so it is **off by default**. Enable a one-off check only when
-you intend to spend allowance with `./wind models ACCOUNT --refresh --probe-claude`.
+effort levels vary by account, plan and client version. For a single Claude
+account, `./wind models ACCOUNT --refresh` reads the native `/model` menu and
+separates labels that require a client update. It sends no model request.
+To verify exact IDs, `./wind models ACCOUNT --refresh --probe-claude` sends
+real test prompts and **uses allowance**. Probing is off by default.
 
 ## What a worker can do
 

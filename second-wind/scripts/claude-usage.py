@@ -254,18 +254,96 @@ def no_sign_in_message(dirs):
             "that credential to itself. Run: %s" % (shown, command))
 
 
-def read_screen(config_dir, cwd, budget):
-    """Drive the client. Returns (outcome, screen text). Outcome is 'panel',
-    'trust', 'login' or 'no panel'."""
+# The picker gives human labels, not executable IDs. Accept only those
+# labels. Descriptions and custom rows may contain private account details.
+MODEL_LABEL = r"(?:Opus|Sonnet|Haiku|Fable) \d{1,3}(?:\.\d{1,3})?"
+MODEL_ROW = re.compile(r"^\s*(?P<cursor>[❯>]?)\s*(?P<index>\d{1,3})\.\s+(?P<row>.+)$")
+
+
+def parse_menu(frames):
+    """Extract only native labels from rendered /model pages."""
+    rows, updates, indices = {}, set(), set()
+    default = None
+    more = False
+    for frame in frames:
+        _, header, panel = frame.rpartition("Select model")
+        if not header or "Esc to cancel" not in panel:
+            continue
+        more = more or bool(re.search(r"\+\d+\s+models?", panel))
+        for line in panel.split("Esc to cancel", 1)[0].splitlines():
+            entry = MODEL_ROW.match(line)
+            if not entry:
+                continue
+            indices.add(int(entry.group("index")))
+            row = entry.group("row")
+            if row.startswith("Default (recommended)"):
+                found = re.search(MODEL_LABEL + r"\b", row)
+                if found:
+                    default = found.group()
+                continue
+            found = re.match(MODEL_LABEL + r"(?=\s|$)", row)
+            if not found:
+                continue
+            label = found.group()
+            if re.search(r"\bupdate\b", row, re.I):
+                updates.add(label)
+            rows[int(entry.group("index"))] = label
+    labels = list(dict.fromkeys(v for _, v in sorted(rows.items())))
+    return {"listed": [v for v in labels if v not in updates],
+            "requires_update": [v for v in labels if v in updates],
+            "default": default if default not in updates else None,
+            "partial": (bool(indices) and len(indices) < max(indices))
+                       or (more and len(frames) < 2)}
+
+
+def menu_frames(screen, left, type_when_clear):
+    """Observe /model. Move up from the first row once to see update
+    notices at the bottom. Never confirm, choose or persist a model."""
+    frames = []
+    while True:
+        chance = left(0.15)
+        if chance is None:
+            break
+        screen.pump(chance)
+        shown = screen.display[0]
+        for name, pattern in (("trust", TRUST), ("login", LOGIN)):
+            if re.search(pattern, shown, re.I):
+                return name, {}
+        panel = shown.rpartition("Select model")[2]
+        if not panel or "Esc to cancel" not in panel:
+            continue
+        if not frames:
+            frames.append(shown)
+            if not (re.search(r"(?m)^\s*[❯>]\s*1\.", panel)
+                    and re.search(r"\+\d+\s+models?", panel)):
+                break
+            stop = type_when_clear(b"\x1b[A")
+            if stop:
+                return stop, {}
+        elif shown != frames[0] and re.search(r"(?m)^\s*[❯>]\s*(?!1\.)\d+\.", panel):
+            frames.append(shown)
+            break
+    result = parse_menu(frames)
+    if not (result["listed"] or result["requires_update"]):
+        return "no panel", {}
+    return "menu", result
+
+
+def read_screen(config_dir, cwd, budget, menu=False):
+    """Read usage, or return sanitised display labels for one manual /model request."""
     resolved = swlib.expand(config_dir)
     default_dir = resolved == os.path.join(swlib.HOME, ".claude")
     # Setting CLAUDE_CONFIG_DIR for the default profile breaks its Keychain
     # lookup, so the default profile is read with the variable unset.
+    settings = {"disableAllHooks": True}
+    # Read the native list even before the first 2.0 picker refresh. A
+    # temporary overlay does not rewrite the profile's settings or its model.
+    if menu:
+        settings["modelPicker"] = {"replaceBuiltInOptions": False, "options": []}
+    start = ["--safe-mode"] if menu else ["--model", "haiku"]
     screen = ptyreader.Screen(
-        # A reader must not start another refresh via SessionStart or start
-        # the profile's MCP servers simply to read the usage panel.
-        ["claude", "--model", "haiku", "--settings", '{"disableAllHooks":true}',
-         "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}'], cwd=cwd,
+        ["claude"] + start + ["--settings", json.dumps(settings, separators=(",", ":")),
+                               "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}'], cwd=cwd,
         env_set={} if default_dir else {"CLAUDE_CONFIG_DIR": resolved},
         env_drop=ENV_DROP + (("CLAUDE_CONFIG_DIR",) if default_dir else ()))
     ends = time.time() + budget
@@ -301,9 +379,11 @@ def read_screen(config_dir, cwd, budget):
             return seen, screen.text
         if seen is None:
             return "no panel", screen.text
-        stop = type_when_clear(b"/usage\r")
+        stop = type_when_clear(b"/model\r" if menu else b"/usage\r")
         if stop:
             return stop, screen.text
+        if menu:
+            return menu_frames(screen, left, type_when_clear)
         # Only ever Right, only while nothing of the Usage tab is on screen,
         # five at most. Right moves along the tabs, and pressed while the
         # Usage tab was still loading it left for Config and Status, where the

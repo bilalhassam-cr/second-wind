@@ -383,13 +383,12 @@ def _probe_all(binary, env, cwd, asks):
     return answers, errors
 
 
-def read_claude(name, profile, cfg, cwd):
+def verified_claude(profile, cwd):
     binary = shutil.which("claude")
     if not binary:
         raise ValueError("claude is not on PATH")
     env = clean_env("claude", profile)
-    # These probes submit real prompts. The client must confirm a subscription
-    # and this exact profile before even the first probe is allowed to run.
+    # Both the UI and real probes must describe this exact subscription.
     try:
         identity = subprocess.run([binary, "auth", "status", "--json"], env=env, cwd=cwd,
                                   text=True, capture_output=True, input="", timeout=20, check=False)
@@ -401,6 +400,34 @@ def read_claude(name, profile, cfg, cwd):
             info.get("authMethod") != "claude.ai" or not isinstance(pin, str) or "@" not in pin or
             str(info.get("email") or "").casefold() != pin.casefold()):
         raise ValueError("Claude could not verify the pinned subscription. No test prompt sent.")
+    return binary, env
+
+
+def read_claude_menu(profile, cfg):
+    """A single foreground read of native labels. Never seed runnable
+    model IDs or invalidate confirmed results with names from the menu."""
+    import importlib.util
+    cwd = swlib.expand((cfg.get("refresh") or {}).get("workdir") or "") or swlib.sw_home()
+    if not os.path.isdir(cwd):
+        raise ValueError("The configured reader directory is missing.")
+    _, env = verified_claude(profile, cwd)
+    path = os.path.join(os.path.dirname(__file__), "claude-usage.py")
+    spec = importlib.util.spec_from_file_location("claude_usage", path)
+    reader = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(reader)
+    outcome, result = reader.read_screen(env.get("CLAUDE_CONFIG_DIR") or "~/.claude",
+                                         cwd, 10, menu=True)
+    if outcome == "trust":
+        raise ValueError("Claude is asking for folder trust. Review it in Claude Code.")
+    if outcome == "login":
+        raise ValueError("Claude is asking for sign-in. Sign in to this profile first.")
+    if outcome != "menu":
+        raise ValueError("Claude’s native picker was not readable. Check /model in Claude Code.")
+    return dict(result, read_at=int(time.time()))
+
+
+def read_claude(name, profile, cfg, cwd):
+    binary, env = verified_claude(profile, cwd)
     answers, errors = _probe_all(binary, env, cwd, list(CLAUDE_ALIASES) + [""])
     proven = set(answers.values())
     exact = [i for i in known_claude_ids(cfg) if i not in proven]

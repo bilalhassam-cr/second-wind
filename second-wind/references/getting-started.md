@@ -108,10 +108,17 @@ queries create no conversation. An older CLI may only support its status
 panel or a cached catalogue. Check the reported source and age. The free,
 personal and business accounts on the same machine may have different lists.
 
-Claude discovery requires actual prompts. Only opt in to a one-off probe with
-`models NAME --refresh --probe-claude` when you want to use that allowance.
-The advanced `models.probe_claude` setting also enables probes in scheduled
-refreshes. It defaults to false. No model suggestion changes an account by itself.
+For one signed-in, pinned Claude profile, `models NAME --refresh` reads the
+native [model menu](https://code.claude.com/docs/en/model-config) in the
+reader folder. It never selects a model or answers a trust prompt. Labels that
+need a newer client appear separately. A partial menu may omit entries.
+`--json` keeps the visible labels under `menu`. The `models` list and its
+`refreshed` flag describe exact IDs previously verified with actual requests.
+
+Only opt in to `models NAME --refresh --probe-claude` when you want to spend
+Claude allowance on test prompts. The advanced `models.probe_claude` setting
+enables probes during fleet and scheduled refreshes. It defaults to false.
+The one-account menu read stays separate. No suggestion changes a preference.
 
 ## Use the skill from either host
 

@@ -1802,11 +1802,20 @@ def command_models(args):
         raise WindError("--reset is a local change. Run --refresh separately.")
     if args.effort and not args.set:
         raise WindError("Use --effort with --set MODEL")
-    updates = {}
-    if args.refresh:
+    updates, menu, menu_error = {}, None, None
+    if args.refresh and selected and rows[0][1] == "claude" and not args.probe_claude:
+        if args.set is not None:
+            raise WindError("Native labels cannot verify an exact model ID. Use --set separately.")
+        try:
+            menu = models.read_claude_menu(rows[0][2], raw)
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
+            menu_error = swlib.scrub(str(exc))[:300] or "Claude’s model menu was not readable."
+    elif args.refresh:
         updates = models.refresh(raw, only=names, force=True, live_codex=True,
                                  probe_claude=args.probe_claude, require_lock=True)
     failures = {name: row["error"] for name, row in updates.items() if row.get("error")}
+    if menu_error:
+        failures[selected] = menu_error
     if args.set is not None or args.reset:
         if failures:
             raise WindError("Model refresh failed. The account was left unchanged.")
@@ -1829,13 +1838,27 @@ def command_models(args):
         row["source"] = data.get("source") or row["kind"]
         row["fetched_at"] = data.get("fetched_at")
         row["refreshed"] = name in updates and name not in failures
-        if args.refresh and row["kind"] == "claude" and name not in updates:
-            row["note"] = "Claude probes skipped. --probe-claude sends test prompts and uses allowance."
+        if menu:
+            row["menu"] = menu
+            row["note"] = ("Partial menu. " if menu.get("partial") else "") + (
+                "These are display labels. Any cached IDs below come from earlier probes.")
+        elif menu_error:
+            row["note"] = menu_error
+        elif args.refresh and row["kind"] == "claude" and name not in updates:
+            row["note"] = (f"Run second-wind models {name} --refresh to read /model. "
+                           "Adding --probe-claude sends test prompts and uses allowance.")
         if args.json:
             result.append(row)
             continue
         print(f"{name}  {row['model']}" + (f" · {row['effort']}" if row["effort"] else "") +
               f"  ({row['where']})")
+        if menu:
+            if menu["default"]:
+                print("  Menu default  " + menu["default"])
+            if menu["listed"]:
+                print("  Listed  " + ", ".join(menu["listed"]))
+            if menu["requires_update"]:
+                print("  Update Claude Code first  " + ", ".join(menu["requires_update"]))
         if selected:
             for model in row["models"]:
                 mark = "*" if model["id"] == row["model"] else " "
@@ -1893,7 +1916,8 @@ Use 'second-wind COMMAND --help' for options. A dry run sends nothing.""")
 
     models = commands.add_parser("models", help="show account models and effort levels, or set an explicit pin")
     models.add_argument("account", nargs="?", help="show every model for this account")
-    models.add_argument("--refresh", action="store_true", help="query supported clients now")
+    models.add_argument("--refresh", action="store_true",
+                        help="query client lists, or read /model for one selected Claude profile")
     models.add_argument("--probe-claude", action="store_true", help="also send short prompts using Claude allowance")
     selection = models.add_mutually_exclusive_group()
     selection.add_argument("--set", metavar="MODEL", help="save a model in Second Wind for one account")

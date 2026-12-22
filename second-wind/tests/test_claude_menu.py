@@ -1,0 +1,129 @@
+"""Read a native model picker without making a selection or sending a message."""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+spec = importlib.util.spec_from_file_location("claude_usage_for_models", SCRIPTS / "claude-usage.py")
+reader = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(reader)
+
+FAKE = r'''
+import json, os, sys, tty
+from pathlib import Path
+home = Path(os.environ["TEST_MENU_ROOT"])
+assert os.environ["CLAUDE_CONFIG_DIR"] == str(home / "profile")
+assert "ANTHROPIC_API_KEY" not in os.environ
+if sys.argv[1:] == ["auth", "status", "--json"]:
+    print(json.dumps({"loggedIn": True, "authMethod": "claude.ai",
+                      "email": os.environ.get("FAKE_EMAIL", "user@example.com")}))
+    sys.exit(0)
+if "-p" in sys.argv:
+    (home / "prompt").touch()
+    sys.exit(1)
+assert Path(os.environ["SW_HOME"]) != home
+(home / "started").touch()
+assert "--safe-mode" in sys.argv and "--strict-mcp-config" in sys.argv
+override = json.loads(sys.argv[sys.argv.index("--settings")+1])
+assert override["disableAllHooks"] and not override["modelPicker"]["replaceBuiltInOptions"]
+tty.setraw(0)
+print("\x1b[?1049hAsk Claude", flush=True)
+def read():
+    keys = os.read(0, 128)
+    with (home / "keys").open("ab") as f:
+        f.write(keys)
+    return keys
+assert read() == b"/model\r"
+panel = "\x1b[2J\x1b[HSelect model\r\n"
+if os.environ.get("FAKE_TRUST"):
+    panel += "Quick safety check\r\n"
+print(panel + "❯ 1. Default (recommended) ✔  Opus 5.5 · Example\r\n"
+              "  2. Opus 5.5        Available\r\n"
+              "  3. Route: Personal   PRIVATE\r\n… +2 models\r\n"
+              "Enter to set as default · Esc to cancel", flush=True)
+assert read() == b"\x1b[A"
+print(panel + "  4. Haiku 4.5       Available\r\n"
+              "❯ 5. Sonnet 5.6      Update Claude Code to use this model\r\n"
+              "Esc to cancel", flush=True)
+read()
+'''
+
+
+class Menu(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name).resolve()
+        profile = self.home / "profile"
+        profile.mkdir()
+        self.config = self.home / "config.json"
+        self.config.write_text(json.dumps({
+            "version": 4, "models": {"probe_claude": True},
+            "primary": {"account": "user@example.com", "config_dir": str(profile)}}))
+        exe = self.home / "claude"
+        exe.write_text("#!/usr/bin/env python3\n" + FAKE)
+        exe.chmod(0o700)
+
+    def run_menu(self, *args, **flags):
+        env = dict(os.environ, SW_HOME=str(self.home), TEST_MENU_ROOT=str(self.home),
+                   PATH=str(self.home) + ":" + os.environ["PATH"],
+                   ANTHROPIC_API_KEY="do-not-use", **flags)
+        config = self.config.read_bytes()
+        cp = subprocess.run([sys.executable, str(SCRIPTS / "second_wind.py"),
+                             "models", "primary", "--refresh", "--json", *args],
+                            env=env, capture_output=True, text=True, timeout=20)
+        self.assertFalse((self.home / "prompt").exists())
+        self.assertEqual(self.config.read_bytes(), config)
+        self.assertNotIn("PRIVATE", cp.stdout + cp.stderr)
+        return cp
+
+    def test_live_labels_keep_update_notices_out_of_exact_ids(self):
+        cache = self.home / "models-primary.json"
+        previous = json.dumps({"models": [{"id": "claude-opus-5-5"}], "fetched_at": 100})
+        cache.write_text(previous)
+        cp = self.run_menu()
+        self.assertEqual(cp.returncode, 0, cp.stderr + cp.stdout)
+        self.assertEqual((self.home / "keys").read_bytes(), b"/model\r\x1b[A")
+        row = json.loads(cp.stdout)["accounts"][0]
+        self.assertEqual(row["menu"]["default"], "Opus 5.5")
+        self.assertEqual(row["menu"]["listed"], ["Opus 5.5", "Haiku 4.5"])
+        self.assertEqual(row["menu"]["requires_update"], ["Sonnet 5.6"])
+        self.assertFalse(row["menu"]["partial"])
+        self.assertFalse(row["refreshed"])
+        self.assertEqual(row["models"], [{"id": "claude-opus-5-5"}])
+        self.assertEqual(cache.read_text(), previous)
+
+    def test_a_trust_dialog_never_receives_a_response(self):
+        cp = self.run_menu(FAKE_TRUST="1")
+        self.assertEqual(cp.returncode, 1, cp.stderr + cp.stdout)
+        self.assertIn("trust", json.loads(cp.stdout)["errors"]["primary"])
+        self.assertEqual((self.home / "keys").read_bytes(), b"/model\r")
+
+    def test_mismatch_stops_before_opening_the_picker(self):
+        cp = self.run_menu(FAKE_EMAIL="other@example.com")
+        self.assertEqual(cp.returncode, 1, cp.stderr + cp.stdout)
+        self.assertIn("pinned", json.loads(cp.stdout)["errors"]["primary"])
+        self.assertFalse((self.home / "started").exists())
+
+    def test_label_is_not_a_reason_to_change_a_preference(self):
+        cp = self.run_menu("--set", "claude-sonnet-5-6")
+        self.assertNotEqual(cp.returncode, 0)
+        self.assertFalse((self.home / "started").exists())
+
+    def test_unseen_pages_are_not_assumed_to_be_complete(self):
+        panel = ("Select model\n  7. Opus 5.5   PRIVATE\n  8. Sonnet 5.6   Update required\n"
+                 "  9.  Other Model 2.1 private\nEsc to cancel")
+        result = reader.parse_menu([panel])
+        self.assertTrue(result["partial"])
+        self.assertEqual(result["listed"], ["Opus 5.5"])
+        self.assertEqual(result["requires_update"], ["Sonnet 5.6"])
+        self.assertEqual(reader.parse_menu(["2. Opus 5.5"])["listed"], [])
+
+
+if __name__ == "__main__":
+    unittest.main()
