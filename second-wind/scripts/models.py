@@ -47,15 +47,6 @@ EFFORT_SUFFIX = re.compile(r"^(?P<base>.+?)-(?P<effort>low|medium|high|xhigh|max
 # A failed read is only news once the last good list is this old.
 QUIET_FAILURE = {"claude": 3 * 86400}
 QUIET_FAILURE_DEFAULT = 86400
-# Everything the runner clears, so a probe can only reach the subscription
-# the account signs in with: no API key, token, endpoint or cloud provider.
-CLEARED = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN",
-           "OPENAI_API_KEY", "CODEX_API_KEY", "XAI_API_KEY", "CURSOR_API_KEY",
-           "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "AGY_ADC_AUTH",
-           "ANTHROPIC_BASE_URL", "OPENAI_BASE_URL", "CURSOR_API_ENDPOINT",
-           "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
-           "CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_HOST_SESSION_ID",
-           "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CONFIG_DIR", "CODEX_HOME")
 STALE_CODEX_LIST = 7 * 86400
 # How a client says a model does not exist, as opposed to being busy.
 RETIRED = re.compile(r"not.?found|invalid model|not available|does not exist|unknown model|"
@@ -227,9 +218,7 @@ def online(host=("oauth2.googleapis.com", 443), timeout=4.0):
 
 
 def clean_env(kind, profile):
-    env = os.environ.copy()
-    for key in CLEARED:
-        env.pop(key, None)
+    env = swlib.client_env()
     if kind == "antigravity":
         if profile.get("home") and not os.path.isdir(swlib.expand(profile["home"])):
             raise ValueError("home does not exist: %s" % swlib.tilde(swlib.expand(profile["home"])))

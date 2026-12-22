@@ -31,15 +31,10 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import swlib  # noqa: E402
 
-# The same keys the delegation runner clears: with any of them set agy can
-# bill a Cloud project instead of the account's plan.
-CLEARED = ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "AGY_ADC_AUTH")
 
 
 def environment(profile):
-    env = os.environ.copy()
-    for key in CLEARED:
-        env.pop(key, None)
+    env = swlib.client_env()
     if profile.get("home") and not os.path.isdir(swlib.expand(profile["home"])):
         raise ValueError("home does not exist: %s" % swlib.expand(profile["home"]))
     return swlib.antigravity_home_env(env, profile)

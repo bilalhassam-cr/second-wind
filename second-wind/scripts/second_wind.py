@@ -21,17 +21,10 @@ import time
 from typing import Any
 
 
-VENDOR_KEYS = (
-    "ANTHROPIC_API_KEY",
-    "CLAUDE_CODE_OAUTH_TOKEN",
-    "ANTHROPIC_AUTH_TOKEN",
-    "OPENAI_API_KEY",
-    "CODEX_API_KEY",
-    "XAI_API_KEY",
-    "CURSOR_API_KEY",
-    "GEMINI_API_KEY",
-    "GOOGLE_API_KEY",
-)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import swlib  # noqa: E402
+
+VENDOR_KEYS = swlib.VENDOR_KEYS
 
 
 ROLE_NAMES = ("primary", "secondary", "codex", "codex2", "codex3", "grok", "cursor")
@@ -182,29 +175,15 @@ def account(config: dict[str, Any], name: str) -> dict[str, Any]:
 
 
 def clean_env(profile: dict[str, Any]) -> dict[str, str]:
-    env = os.environ.copy()
-    for key in VENDOR_KEYS:
-        env.pop(key, None)
+    env = swlib.client_env()
     if profile.get("kind") == "cursor" and profile.get("auth") == "api_key" and os.environ.get("CURSOR_API_KEY"):
         env["CURSOR_API_KEY"] = os.environ["CURSOR_API_KEY"]
-    # Never inherit another role's profile or an API endpoint override.
-    for key in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "ANTHROPIC_BASE_URL",
-                "OPENAI_BASE_URL", "CURSOR_API_ENDPOINT", "CLAUDECODE",
-                "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX",
-                "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_CHILD_SESSION",
-                "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_HOST_SESSION_ID",
-                "GOOGLE_APPLICATION_CREDENTIALS", "AGY_ADC_AUTH"):
-        env.pop(key, None)
     kind = profile.get("kind", "claude")
     if kind == "antigravity" and profile.get("home"):
         # agy keeps one sign-in per HOME, so a second account needs its own.
         home = Path(profile["home"]).expanduser().resolve()
         if not home.is_dir():
             raise WindError(f"Antigravity home does not exist: {home}. Create it and sign in with HOME={home} agy")
-        here = str(Path(__file__).resolve().parent)
-        if here not in sys.path:
-            sys.path.insert(0, here)
-        import swlib
         swlib.antigravity_home_env(env, dict(profile, home=str(home)))
     if kind in ("claude", "codex"):
         configured = Path(profile["config_dir"]).expanduser().resolve()
@@ -289,11 +268,34 @@ def client_binary(profile: dict[str, Any]) -> str:
     return agy_binary(profile) if kind == "antigravity" else binary(kind)
 
 
+def codex_identity(profile):
+    import codex_client
+    env = clean_env(profile)
+    try:
+        with codex_client.connect(binary("codex"), env, str(Path.home())) as session:
+            info = session.account()
+    except codex_client.SignedOut as exc:
+        raise WindError(str(exc)) from None
+    except codex_client.Unavailable:
+        # Older CLIs offer only login status. It cannot prove a pinned email.
+        return None
+    actual = info.get("email")
+    expected = profile.get("expected_email")
+    if not isinstance(actual, str) or not actual.strip():
+        actual = ""
+    if expected and actual.casefold() != expected.casefold():
+        raise WindError(f"codex identity mismatch: expected {expected}, got {actual or 'unknown'}")
+    return {"email": actual or "not reported by client", "authMethod": "codex",
+            "subscriptionType": codex_client.plan(info.get("planType")) or "ChatGPT",
+            "identity_verified": bool(actual and expected), "source": "app-server"}
+
+
 def other_auth_status(profile: dict[str, Any], kind: str) -> dict[str, Any]:
     command = {"codex": ["login", "status"], "grok": ["models"], "cursor": ["status"],
                "antigravity": ["models"]}[kind]
     proc = subprocess.run([client_binary(profile), *command], env=clean_env(profile),
-                          text=True, capture_output=True, timeout=60 if kind == "antigravity" else 30, check=False)
+                          text=True, input="", capture_output=True, start_new_session=True,
+                          timeout=60 if kind == "antigravity" else 30, check=False)
     output = proc.stdout + proc.stderr
     if proc.returncode or re.search(r"not (?:logged|signed) in|unauthenticated|login required|"
                                     r"please sign in|authentication required", output, re.I):
@@ -303,11 +305,17 @@ def other_auth_status(profile: dict[str, Any], kind: str) -> dict[str, Any]:
             raise WindError("Cursor is configured for API-key authentication but CURSOR_API_KEY is absent")
     if kind == "codex" and not re.search(r"logged in.*ChatGPT", output, re.I):
         raise WindError("Codex must report a ChatGPT sign-in, not API-key authentication")
+    if kind == "codex":
+        result = codex_identity(profile)
+        if result is not None:
+            return result
     emails = re.findall(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", output)
     actual = emails[0] if emails else ""
     expected = profile.get("expected_email", "")
     if actual and expected and actual.casefold() != expected.casefold():
         raise WindError(f"{kind} identity mismatch: expected {expected}, got {actual}")
+    if expected and not actual and profile.get("require_identity"):
+        raise WindError(f"{kind} did not report an identity. Update the client and check status again.")
     # These clients do not always disclose their account. Do not invent proof.
     return {"email": actual or "not reported by client", "authMethod": kind,
             "subscriptionType": "authenticated", "identity_verified": bool(actual and expected)}
@@ -326,7 +334,8 @@ def codex_review_overrides(profile: dict[str, Any], workspace: Path) -> list[str
         servers = json.loads(proc.stdout)
         if proc.returncode or not isinstance(servers, list):
             raise ValueError
-        flags = ["-c", "apps._default.enabled=false"]
+        flags = ["-c", "apps._default.enabled=false", "-c", "features.apps=false",
+                 "-c", "features.plugins=false"]
         for server in servers:
             name = server["name"]
             if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", name):
@@ -511,26 +520,45 @@ def prune_exchanges(folder: Path, days: int):
         Path(temporary).unlink(missing_ok=True)
 
 
+def account_status(config, name):
+    """A bounded, public subset of the auth result. Never print raw JSON."""
+    try:
+        profile = account(config, name)
+        result = auth_status(profile)
+        verified = profile.get("kind", "claude") == "claude" or bool(result.get("identity_verified"))
+        return {"name": name, "state": "READY" if verified else "AUTH",
+                "email": result["email"], "subscription": result.get("subscriptionType") or "unknown",
+                "client": result["authMethod"], "identity_verified": verified}
+    except (WindError, OSError, subprocess.SubprocessError, ValueError) as exc:
+        canonical = config.get("aliases", {}).get(name, name)
+        kind = config["accounts"].get(canonical, {}).get("kind")
+        missing = kind == "grokbot" and ("key is missing" in str(exc) or "401" in str(exc))
+        return {"name": name, "state": "NOT READY" if missing else "BLOCKED", "error": str(exc)}
+
+
 def command_status(args: argparse.Namespace) -> int:
+    from concurrent.futures import ThreadPoolExecutor
     config = load_config()
     names = [args.account] if args.account else sorted(config["accounts"])
-    failed = False
-    for name in names:
-        try:
-            profile = account(config, name)
-            result = auth_status(profile)
-            state = "READY " if profile.get("kind", "claude") == "claude" or result.get("identity_verified") else "AUTH  "
-            print(
-                f"{state} {name:<19} {result['email']}  "
-                f"{result.get('subscriptionType') or 'unknown'}  {result['authMethod']}"
-            )
-        except (WindError, OSError, subprocess.SubprocessError) as exc:
-            failed = True
-            canonical = config.get("aliases", {}).get(name, name)
-            state = "NOT READY" if (config["accounts"].get(canonical, {}).get("kind") == "grokbot"
-                                     and ("key is missing" in str(exc) or "401" in str(exc))) else "BLOCKED"
-            print(f"{state} {name:<19} {exc}")
-    return 3 if failed else 0
+    # AppKit and macOS Accessibility calls stay on the main thread.
+    later = {}
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for name in names:
+            canonical = config["aliases"].get(name, name)
+            if config["accounts"].get(canonical, {}).get("kind") != "muse":
+                later[name] = pool.submit(account_status, config, name)
+        local = {name: account_status(config, name) for name in names if name not in later}
+        results = [later[name].result() if name in later else local[name] for name in names]
+    ok = bool(results) and all("error" not in row for row in results)
+    if args.json:
+        print(json.dumps({"ok": ok, "accounts": results}, indent=2))
+    elif not results:
+        print("No enabled accounts. Run second-wind start for setup.")
+    else:
+        for row in results:
+            detail = row.get("error") or f"{row['email']}  {row['subscription']}  {row['client']}"
+            print(f"{row['state']:<6} {row['name']:<19} {detail}")
+    return 0 if ok else 3
 
 
 def write_config(data: dict[str, Any]) -> None:
@@ -786,7 +814,6 @@ def command_run(args: argparse.Namespace) -> int:
     # A cached, explicitly observed identity/plan change blocks delegation.
     role = profile.get("_role", args.account)
     if config.get("version") == 4 and role in ROLE_NAMES:
-        import swlib
         # A plan that changed under the same sign-in is accepted, and said.
         for change in swlib.settle_plans(config):
             print(f"second-wind: {change['label']} {swlib.plan_change_words(change)}; "
@@ -1569,6 +1596,7 @@ def parser() -> argparse.ArgumentParser:
     commands = root.add_subparsers(dest="command", required=True)
     status = commands.add_parser("status", help="verify configured subscription identities without a model request")
     status.add_argument("account", nargs="?")
+    status.add_argument("--json", action="store_true")
     status.set_defaults(handler=command_status)
 
     migrate = commands.add_parser("migrate-codex-wind", help="merge legacy accounts and copy exchanges into the shared history")

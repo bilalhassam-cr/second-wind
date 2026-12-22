@@ -70,7 +70,7 @@ def run_client(step, wait, argv=None):
     binary = shutil.which(step["argv"][0])
     if not binary:
         return "missing"
-    env = dict(os.environ)
+    env = swlib.client_env()
     env.update(step["env"])
     try:
         child = subprocess.Popen([binary] + (argv or step["argv"])[1:], env=env)

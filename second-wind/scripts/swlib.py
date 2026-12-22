@@ -115,6 +115,33 @@ def is_configured():
     return os.path.exists(config_path())
 
 
+# All readers, checks and workers start from the same subscription-only
+# environment. Restore the selected profile *after* removing inherited values.
+VENDOR_KEYS = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN",
+               "OPENAI_API_KEY", "CODEX_API_KEY", "XAI_API_KEY", "CURSOR_API_KEY",
+               "GEMINI_API_KEY", "GOOGLE_API_KEY")
+CLIENT_OVERRIDES = (
+    "CLAUDE_CONFIG_DIR", "CODEX_HOME", "ANTHROPIC_BASE_URL", "OPENAI_BASE_URL",
+    "XAI_BASE_URL", "CURSOR_API_ENDPOINT", "CLAUDECODE", "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_HOST_SESSION_ID", "GOOGLE_APPLICATION_CREDENTIALS",
+    "AGY_ADC_AUTH", "SW_BRIDGE_KEY_FILE", "GROK_BOT_API_KEY", "GROKBOT_API_KEY",
+)
+
+
+def client_env():
+    """Drop even custom bot credential variables before starting other clients."""
+    env = os.environ.copy()
+    for key in VENDOR_KEYS + CLIENT_OVERRIDES:
+        env.pop(key, None)
+    profiles = load_config().get("accounts")
+    if isinstance(profiles, dict):
+        for profile in profiles.values():
+            if isinstance(profile, dict) and isinstance(profile.get("api_key_env"), str):
+                env.pop(profile["api_key_env"], None)
+    return env
+
+
 def interval_minutes(cfg=None):
     cfg = load_config() if cfg is None else cfg
     raw = (cfg.get("refresh") or {}).get("interval_minutes", DEFAULT_INTERVAL_MINUTES)
@@ -1273,6 +1300,7 @@ RUNTIME_FILES = (
     "ptyreader.py",
     "claude-usage.py",
     "codex-status.py",
+    "codex_client.py",
     "grok-usage.py",
     "cursor-usage.py",
     "antigravity-usage.py",
@@ -1280,7 +1308,7 @@ RUNTIME_FILES = (
     # claude-usage.py imports it. Left out, every scheduled Claude reading
     # died on the import for nineteen days; a test now reads the imports.
     "card_json.py",
-    # Reads each account's model list hourly, Claude's daily.
+    # Reads model lists. Prompts to Claude require explicit opt-in.
     "models.py",
 )
 
@@ -2365,7 +2393,7 @@ def _version_of(command):
     if not binary:
         return ""
     try:
-        done = subprocess.run([binary, "--version"], capture_output=True, text=True,
+        done = subprocess.run([binary, "--version"], capture_output=True, text=True, env=client_env(),
                               timeout=10)
     except Exception:
         return ""
@@ -2376,7 +2404,10 @@ def _version_of(command):
 
 def client_versions():
     """Installed version of each supported client, empty string when absent."""
-    return {name: _version_of(command) for name, command in CLIENT_COMMANDS}
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        return dict(zip((name for name, _ in CLIENT_COMMANDS),
+                        pool.map(_version_of, (command for _, command in CLIENT_COMMANDS))))
 
 
 # The ChatGPT desktop app carries a Codex CLI of its own and updates it with the

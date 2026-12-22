@@ -344,16 +344,18 @@ class Screen:  # a client running on a PTY, and the text it has painted
         self.chunks, self.closed = [], False
 
     def start(self):
+        import swlib
+        env = swlib.client_env()
+        env["TERM"] = "xterm-256color"
+        for key in self.env_drop:
+            env.pop(key, None)
+        env.update(self.env_set)
         pid, fd = pty.fork()
         if pid == 0:
             try:
-                os.environ["TERM"] = "xterm-256color"
-                for key in self.env_drop:
-                    os.environ.pop(key, None)
-                os.environ.update(self.env_set)
                 if self.cwd:
                     os.chdir(self.cwd)
-                os.execvp(self.argv[0], self.argv)
+                os.execvpe(self.argv[0], self.argv, env)
             except BaseException:
                 os._exit(127)
         self.pid, self.fd = pid, fd

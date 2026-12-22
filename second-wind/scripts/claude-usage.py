@@ -156,7 +156,7 @@ def profile_env(config_dir):
     than set to its own path.
     """
     resolved = swlib.expand(config_dir)
-    env = dict(os.environ)
+    env = swlib.client_env()
     for name in ENV_DROP:
         env.pop(name, None)
     if resolved == os.path.join(swlib.HOME, ".claude"):

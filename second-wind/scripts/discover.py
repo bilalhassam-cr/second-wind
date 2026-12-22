@@ -15,7 +15,7 @@ HOME = os.path.expanduser("~")
 
 def run(cmd, env=None, timeout=25, want_stderr=False, drop=()):
     try:
-        e = dict(os.environ); e.update(env or {})
+        e = swlib.client_env(); e.update(env or {})
         for key in drop:
             e.pop(key, None)
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=e)
@@ -104,6 +104,20 @@ def codex_info(home=None):
     if home and not os.path.isdir(home):
         return {"installed": True, "bin": b, "status": "%s does not exist" % home,
                 "logged_in": False, "account": "unknown", "config_dir": home}
+    import codex_client
+    try:
+        with codex_client.connect(b, dict(swlib.client_env(), **(env or {})), HOME) as client:
+            info = client.account()
+        return {"installed": True, "bin": b, "status": "Signed in with ChatGPT",
+                "logged_in": True, "account": info.get("email") or "unknown",
+                "plan": codex_client.plan(info.get("planType")),
+                "config_dir": home or os.path.join(HOME, ".codex")}
+    except codex_client.SignedOut:
+        return {"installed": True, "bin": b, "status": "No ChatGPT sign-in",
+                "logged_in": False, "account": "unknown",
+                "config_dir": home or os.path.join(HOME, ".codex")}
+    except codex_client.Unavailable:
+        pass
     # codex writes its login status to stderr, not stdout
     status = run([b, "login", "status"], env=env, want_stderr=True,
                  drop=drop).splitlines()
@@ -122,7 +136,7 @@ def codex_info(home=None):
         "installed": True,
         "bin": b,
         "status": status[0] if status else "",
-        "logged_in": bool(status and "logged in" in status[0].lower()),
+        "logged_in": bool(status and re.search(r"^logged in.*ChatGPT", status[0], re.I)),
         "account": acct or "unknown",
         "config_dir": home or os.path.join(HOME, ".codex"),
     }
@@ -150,7 +164,7 @@ def grok_info():
         return {"installed": False, "logged_in": False}
     try:
         p = subprocess.run([b, "models"], capture_output=True, text=True,
-                           timeout=25, env=dict(os.environ))
+                           timeout=25, env=swlib.client_env())
         logged = p.returncode == 0
         first = (p.stdout or p.stderr or "").strip().splitlines()
     except Exception:
@@ -177,7 +191,7 @@ def cursor_info():
     try:
         p = subprocess.run(
             [b, "status", "--format", "json"], capture_output=True,
-            text=True, timeout=25, env=dict(os.environ),
+            text=True, timeout=25, env=swlib.client_env(),
         )
         data = first_json(p.stdout or p.stderr)
         rc = p.returncode

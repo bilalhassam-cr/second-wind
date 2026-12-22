@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Read Codex plan usage from its own /status panel, without sending a prompt.
+"""Read Codex plan usage through the official client without sending a prompt.
+
+The first choice is its structured app-server over a private pipe. --panel
+or --dump selects the older terminal reader, also used for unsupported clients.
 
 Codex needs patience rather than keystrokes. On an untrusted directory it opens
 a trust modal, which this reader reports and never answers. On a trusted one it
@@ -23,6 +26,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import codex_client  # noqa: E402
 import ptyreader  # noqa: E402
 import swlib  # noqa: E402
 
@@ -246,7 +250,7 @@ def role_env(home):
     CODEX_HOME would point both the login check and the panel at another role's
     sign-in and file that reading under this role's name.
     """
-    env = dict(os.environ)
+    env = swlib.client_env()
     env.pop("OPENAI_API_KEY", None)
     env_set, env_drop = {}, ["OPENAI_API_KEY"]
     if home:
@@ -446,6 +450,7 @@ def main():
     ap.add_argument("--out", default="")
     ap.add_argument("--status", default="")
     ap.add_argument("--budget", type=float, default=85)
+    ap.add_argument("--panel", action="store_true", help="force the legacy /status reader")
     ap.add_argument("--dump", default="", help="write the cleaned panel text here")
     a = ap.parse_args()
 
@@ -468,6 +473,23 @@ def main():
         note(status, "FAILED: %s does not exist. Create it and sign in with "
                      "CODEX_HOME=%s codex login." % (swlib.tilde(home), swlib.tilde(home)))
         return 1
+    if not a.panel and not a.dump:
+        started = time.monotonic()
+        try:
+            with codex_client.connect(CLIENT, env, cwd, timeout=min(a.budget, 15)) as session:
+                data = codex_client.usage(session.account(), session.limits(), session.user_agent)
+        except codex_client.SignedOut as exc:
+            note(status, "LOGIN EXPIRED: %s. Run codex login for this profile." % exc)
+            return 2
+        except codex_client.Unavailable:
+            a.budget -= time.monotonic() - started
+            if a.budget <= 0:
+                note(status, "FAILED: budget exhausted reading Codex account status")
+                return 1
+        else:
+            swlib.write_json_atomic(out, dict(data, role=role, worker=CLIENT, cached_at=int(time.time())))
+            note(status, "OK")
+            return 0
     if login_state(env) is False:
         note(status, "LOGIN EXPIRED: run codex in a terminal%s and sign in again."
              % (" with CODEX_HOME=%s" % swlib.tilde(home) if home else ""))

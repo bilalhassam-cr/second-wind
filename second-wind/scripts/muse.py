@@ -30,9 +30,21 @@ def open_window(profile):
     return muse_window.Window(profile.get("assistant"))
 
 
+def inspect_window(profile):
+    """Read an existing chat only. Status must never start or reopen Muse."""
+    window = open_window(profile)
+    window.backend.prepare(launch=False)
+    screen = window.screen()
+    if not screen.ok:
+        # Labels on an unknown page can include filenames and personal text.
+        raise muse_window.MuseError("show a single Muse chat and close any dialogs, then check again")
+    window.safe_to_act(screen)
+    return screen
+
+
 def identity(profile):
     try:
-        screen = open_window(profile).ready(sw.WindError)
+        screen = inspect_window(profile)
     except muse_window.MuseError as exc:
         raise sw.WindError(str(exc)) from None
     return {"email": profile.get("assistant") or "not pinned", "authMethod": "Muse app window",
@@ -62,14 +74,8 @@ def doctor(args):
         raise sw.WindError("no Muse account is configured yet")
     else:
         profile = {}
-    window = open_window(profile)
     try:
-        window.backend.prepare(launch=False)
-        screen = window.screen()
-        if not screen.ok:
-            # Labels on an unknown page can include filenames and personal text.
-            raise muse_window.MuseError("show a single Muse chat and close any dialogs, then check again")
-        window.safe_to_act(screen)
+        inspect_window(profile)
     except muse_window.MuseError as exc:
         print("BLOCKED  " + str(exc))
         return 3
