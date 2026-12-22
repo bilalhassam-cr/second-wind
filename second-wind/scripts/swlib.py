@@ -224,6 +224,10 @@ def panel_profile(name, cfg):
 def named_mismatch(name, cfg, usage):
     profile = (cfg.get("accounts") or {}).get(name) or {}
     expected, reported = profile.get("expected_email"), usage.get("account")
+    if profile.get("kind") == "codex" and profile.get("expected_plan"):
+        import codex_client
+        if codex_client.plan_conflict(profile, usage.get("plan")):
+            return True
     return bool(expected and reported and str(expected).casefold() != str(reported).casefold())
 
 

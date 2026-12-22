@@ -157,6 +157,32 @@ class ClientTests(unittest.TestCase):
         with mock.patch.dict(os.environ, FAKE="no-email"), self.assertRaisesRegex(sw.WindError, "mismatch"):
             sw.auth_status(self.profile)
 
+    def test_workspace_switch_under_the_same_email_blocks_status_run_and_models(self):
+        self.config["codex"]["plan"] = "Business Premium"
+        (self.folder / "config.json").write_text(json.dumps(self.config))
+        prompt = self.folder / "prompt"
+        prompt.write_text("not shared")
+        result = self.cli("status", "codex")
+        self.assertEqual(result.returncode, 3)
+        self.assertIn("expected Business Premium, observed Plus", result.stdout)
+        result = self.cli("run", "codex", "--work", "--prompt-file", str(prompt))
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("workspace identity mismatch", result.stderr)
+        result = self.cli("models", "codex", "--refresh")
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("model/list", (self.folder / "requests").read_text())
+        self.assertFalse((self.folder / "unexpected").exists())
+        self.assertFalse((self.folder / "log").exists())
+
+    def test_explicit_plan_needs_evidence_and_legacy_labels_are_tolerant(self):
+        self.assertIsNone(cc.plan_conflict({"plan": "unknown"}, "Free"))
+        self.assertIsNone(cc.plan_conflict({"plan": "Plus"}, None))
+        self.assertIsNone(cc.plan_conflict({"expected_plan": "pLus"}, "Plus"))
+        self.assertIn("verify", cc.plan_conflict({"expected_plan": "Plus"}, "future"))
+        with mock.patch.object(cc, "connect", side_effect=cc.Unavailable):
+            with self.assertRaisesRegex(sw.WindError, "pinned plan"):
+                sw.auth_status(dict(self.profile, expected_plan="Plus"))
+
     def test_unsigned_modern_run_never_opens_a_worker_or_uses_a_second_sign_in(self):
         prompt = self.folder / "prompt"
         prompt.write_text("private")

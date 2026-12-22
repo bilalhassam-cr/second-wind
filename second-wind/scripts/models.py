@@ -278,8 +278,13 @@ def query_codex(name, profile, cfg, cwd):
             pin = profile.get("expected_email") or profile.get("account") or ""
             if "@" in pin and pin.casefold() != (account.get("email") or "").casefold():
                 raise ValueError("Codex identity mismatch. Check status before refreshing models.")
+            conflict = codex_client.plan_conflict(profile, codex_client.plan(account.get("planType")))
+            if conflict:
+                raise ValueError(conflict)
             return parse_codex_list(client.models())
     except codex_client.Unavailable:
+        if profile.get("expected_plan"):
+            raise ValueError("Codex could not verify the pinned plan. Kept the previous list.") from None
         return read_codex(name, profile, cfg, cwd)
 
 

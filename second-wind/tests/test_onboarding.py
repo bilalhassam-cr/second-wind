@@ -73,6 +73,26 @@ class Start(unittest.TestCase):
         self.assertFalse((self.state / "log").exists())
         self.assertFalse(list(self.state.glob("config.backup-*")))
 
+    def test_optional_codex_plan_pin_requires_live_evidence_and_does_not_change_other_preferences(self):
+        self.run_cli("init", "codex", "--plan", "Free", code=2)
+        self.assertFalse(self.config.exists())
+        self.run_cli("init", "codex", "--plan", "plus")
+        before = self.config.read_bytes()
+        self.assertEqual(json.loads(before)["accounts"]["codex"]["expected_plan"], "Plus")
+        self.run_cli("init", "codex", "--plan", "Free", code=2)
+        self.assertEqual(self.config.read_bytes(), before)
+        self.run_cli("init", "claude", "--plan", "Plus", code=2)
+        self.assertEqual(self.config.read_bytes(), before)
+        data = json.loads(before)
+        data["accounts"]["codex"].update(expected_plan="Free", model="demo")
+        self.save(data)
+        self.assertIn("mismatch", self.run_cli("status", "codex", code=3))
+        self.assertIn("mismatch", self.run_cli("usage", "codex", "--refresh", code=1))
+        self.run_cli("init", "codex", "--plan", "Plus")
+        after = json.loads(self.config.read_text())["accounts"]["codex"]
+        self.assertEqual((after["expected_plan"], after["model"]), ("Plus", "demo"))
+        self.assertIn("READY", self.run_cli("status", "codex"))
+
     def test_installed_launcher_works_away_from_the_checkout(self):
         result = subprocess.run([sys.executable, str(ROOT / "install.py"), "--codex"],
                                 env=self.env, text=True, capture_output=True, timeout=12)

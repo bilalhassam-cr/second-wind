@@ -106,7 +106,10 @@ over local standard input and output for account details, plan-level windows
 and models. It never reads authentication files to infer an identity.
 An older client can fall back to login status, an interactive usage panel
 for wizard roles or a saved catalogue. Treat an unverified email as unverified.
-A role's plan and identity can change separately. Review both before repinning.
+A role's plan and identity can change separately. The runner compares known
+wizard plan labels during live sign-in checks. Check the workspace if the
+email matches but the plan differs. Named accounts can require an explicit
+plan with `init codex --name work --plan "Plus"`. Review both before repinning.
 
 ## Grok CLI
 

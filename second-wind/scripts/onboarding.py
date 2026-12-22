@@ -53,6 +53,13 @@ def init(args):
     if args.email and not EMAIL.fullmatch(args.email):
         raise sw.WindError("Supply the sign-in email for this account.")
     profile = {"kind": kind, "label": args.label or (client if name == kind else name)}
+    requested = None
+    if args.plan is not None:
+        import codex_client
+        requested = codex_client.plan_label(args.plan)
+        if kind != "codex" or not requested:
+            raise sw.WindError("Use --plan with the exact Codex plan label shown by status.")
+        profile["expected_plan"] = requested
     if kind in ("codex", "claude"):
         profile["config_dir"] = (str(Path(args.profile_dir).expanduser().resolve()) if args.profile_dir
                                  else "~/.%s" % kind)
@@ -85,10 +92,15 @@ def init(args):
                 different = True
         if different:
             raise sw.WindError(f"{name} already identifies another profile. Choose a different --name.")
-        if pin or not args.email:
+        if args.plan and name in swlib.enabled_roles(raw):
+            raise sw.WindError("This wizard role uses its saved plan. Verify usage and use setup.py --repin.")
+        plan_change = args.plan and existing.get("expected_plan") != requested
+        if not plan_change and (pin or not args.email):
             print(f"{name} is already configured. Nothing changed.")
             print(f"  {command()} status {name}")
             return 0
+        if plan_change:
+            existing["expected_plan"] = requested
         profile = existing
     elif name in raw or name in ("primary", "secondary", "codex2", "codex3"):
         raise sw.WindError(f"{name} is reserved in this configuration. Choose a different --name.")
@@ -106,6 +118,8 @@ def init(args):
         target = raw["accounts"][name] if name in (raw.get("accounts") or {}) else raw[name]
     else:
         target = raw.setdefault("accounts", {})[name] = profile
+    if args.plan:
+        target["expected_plan"] = requested
     if reported:
         if exists and name in swlib.enabled_roles(raw):
             target["account"] = email
@@ -121,6 +135,8 @@ def init(args):
         sw.write_config(raw)
     print(f"Connected {name} ({client}). " +
           ("Identity verified and pinned." if reported else "Signed in. The client did not report an email."))
+    if requested:
+        print("Required Codex plan  " + requested)
     print("Preview a review in this folder without sending a prompt.")
     print(f"  {command()} run {name} --review --dry-run")
     return 0
@@ -217,6 +233,7 @@ def add_commands(commands, release):
     create.add_argument("--name", help="short account name, defaults to the client")
     create.add_argument("--label", help="display name")
     create.add_argument("--email", help="confirm this exact email before saving")
+    create.add_argument("--plan", help="also require a named Codex account's verified plan label")
     create.add_argument("--profile-dir", help="existing Codex or Claude profile directory")
     create.add_argument("--home", help="existing separate Antigravity home")
     create.add_argument("--binary", help="path to the Antigravity CLI")
@@ -276,6 +293,11 @@ def usage_row(name, profile, cfg, now):
         row["state"] = "expired" if state == "dead" else "unknown"
         return row
     pin, email = profile.get("expected_email"), data.get("account")
+    if kind == "codex":
+        import codex_client
+        if codex_client.plan_conflict(profile, data.get("plan")):
+            row["state"] = "identity mismatch"
+            return row
     if pin and email and str(email).casefold() != pin.casefold():
         row["state"] = "identity mismatch"
         return row
@@ -325,6 +347,9 @@ def refresh_counters(name, profile, raw):
                 expected = profile.get("expected_email")
                 if expected and expected.casefold() != (info.get("email") or "").casefold():
                     raise sw.WindError("Codex identity mismatch")
+                conflict = codex_client.plan_conflict(profile, codex_client.plan(info.get("planType")))
+                if conflict:
+                    raise sw.WindError(conflict)
                 data = codex_client.usage(info, client.limits(), client.user_agent)
             swlib.write_json_atomic(swlib.usage_path(key), dict(data, role=name, worker=kind, cached_at=int(time.time())))
             swlib.write_text_atomic(swlib.status_path(key), "OK\n")

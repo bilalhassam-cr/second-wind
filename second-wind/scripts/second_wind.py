@@ -162,6 +162,10 @@ def account(config: dict[str, Any], name: str) -> dict[str, Any]:
         raise WindError(f"account {name!r} needs its own config_dir")
     if "expected_email" in value and not isinstance(value["expected_email"], str):
         raise WindError(f"account {name!r} expected_email must be a string")
+    if "expected_plan" in value:
+        import codex_client
+        if kind != "codex" or not codex_client.plan_label(value["expected_plan"]):
+            raise WindError(f"account {name!r} needs a recognised Codex plan for expected_plan")
     if "model" in value and (not isinstance(value["model"], str) or not value["model"].strip()):
         raise WindError(f"account {name!r} model must be a non-empty string")
     if "effort" in value and (not isinstance(value["effort"], str) or not value["effort"].strip()):
@@ -312,18 +316,25 @@ def codex_identity(profile):
         actual = ""
     if expected and actual.casefold() != expected.casefold():
         raise WindError(f"codex identity mismatch: expected {expected}, got {actual or 'unknown'}")
+    observed = codex_client.plan(info.get("planType"))
+    conflict = codex_client.plan_conflict(profile, observed)
+    if conflict:
+        raise WindError(conflict)
     return {"email": actual or "not reported by client", "authMethod": "codex",
-            "subscriptionType": codex_client.plan(info.get("planType")) or "ChatGPT",
+            "subscriptionType": observed or "ChatGPT",
             "identity_verified": bool(actual and expected), "source": "app-server"}
 
 
 def other_auth_status(profile: dict[str, Any], kind: str, *, inspect=True) -> dict[str, Any]:
     # account/read confirms the sign-in method and the pin in one process.
     # Only use the old CLI query if structured status is unavailable.
-    if kind == "codex" and (inspect or profile.get("expected_email")):
+    if kind == "codex" and (inspect or profile.get("expected_email") or profile.get("expected_plan")
+                            or profile.get("plan")):
         result = codex_identity(profile)
         if result is not None:
             return result
+        if profile.get("expected_plan"):
+            raise WindError("Codex could not verify the pinned plan. Check the profile in Codex.")
     command = {"codex": ["login", "status"], "grok": ["models"], "cursor": ["status"],
                "antigravity": ["models"]}[kind]
     client, env = client_binary(profile), clean_env(profile)
@@ -916,6 +927,10 @@ def command_run(args: argparse.Namespace) -> int:
         for change in swlib.settle_plans(config):
             print(f"second-wind: {change['label']} {swlib.plan_change_words(change)}; "
                   "now expected.", file=sys.stderr)
+        # A supported plan change for a separate home may just have been
+        # settled and announced. Use the same current pin for the live check.
+        if kind == "codex":
+            profile["plan"] = (config.get(role) or {}).get("plan")
         drift = swlib.identity_drift(role, config)
         if drift:
             raise WindError(f"{role} sign-in changed: {drift}; restore it or explicitly repin it")

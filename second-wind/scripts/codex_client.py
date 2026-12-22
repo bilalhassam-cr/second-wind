@@ -144,6 +144,27 @@ def plan(value):
     return _PLANS.get(str(value or "").lower())
 
 
+def plan_label(value):
+    """Normalise known panel labels without guessing a future plan."""
+    wanted = " ".join(str(value or "").split()).casefold()
+    return next((label for label in _PLANS.values() if label.casefold() == wanted), None)
+
+
+def plan_conflict(profile, observed):
+    """The CLI can change workspace without changing the signed-in email.
+    An explicit named pin requires proof. Older role labels are compared
+    when both the saved and live label are known."""
+    required = profile.get("expected_plan")
+    expected = plan_label(required or profile.get("plan"))
+    actual = plan_label(observed)
+    if required and (not actual or not expected):
+        return "Codex could not verify the pinned plan. Check the profile in Codex."
+    if expected and actual and expected != actual:
+        return ("Codex workspace identity mismatch: expected %s, observed %s. "
+                "Check the selected workspace and refresh usage before sending." % (expected, actual))
+    return None
+
+
 def _percent(value):
     return value if type(value) in (float, int) and 0 <= value <= 100 else None
 

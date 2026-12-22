@@ -82,6 +82,15 @@ can add one after a live match. It refuses a different existing pin or a
 different profile path. A display label does not create a second sign-in.
 Cursor and Grok use their respective current interactive accounts.
 
+If one email has workspaces on different Codex plans, check `status NAME` and
+add an optional plan check to a named account. For example, run
+`init codex --name work --plan "Business Premium"` only if that is the expected
+label for this profile. It verifies the email and plan before saving. A
+different or missing plan then blocks delegation. After an intentional change,
+repeat the command with the new label. Two workspaces on the same plan and
+email still need separate profile directories. The plan alone cannot distinguish
+them. Wizard roles use their own [plan checks](setup.md#codex) instead.
+
 Keep multiple unsandboxed writers out of the same checkout. Use independent
 worktrees for independent implementations. A separate review needs only
 the context necessary to check the work.
