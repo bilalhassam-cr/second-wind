@@ -81,7 +81,7 @@ READER_KINDS = ("claude", "codex", "grok", "cursor", "antigravity")
 def codex_dir(name, profile, cfg):
     """A Codex account's own home: a role's through swlib, a named account's
     from its config_dir, else the default the client uses unaided."""
-    home = swlib.codex_home(name, cfg) if name in swlib.CODEX_ROLES else None
+    home = swlib.codex_home(name, cfg) if name in swlib.CODEX_ROLES and name in swlib.enabled_roles(cfg) else None
     if not home and profile.get("config_dir"):
         home = swlib.expand(profile["config_dir"])
     return home or swlib.expand("~/.codex")
@@ -431,7 +431,7 @@ def due(name, kind, now, force):
         return True
     data = load(name)
     last = swlib.number(data.get("checked_at")) or 0
-    return now - last >= (CLAUDE_TTL if kind == "claude" else LIST_TTL)
+    return last > now + 60 or now - last >= (CLAUDE_TTL if kind == "claude" else LIST_TTL)
 
 
 def refresh_one(name, kind, profile, cfg, cwd, now=None, live_codex=False):
@@ -441,9 +441,12 @@ def refresh_one(name, kind, profile, cfg, cwd, now=None, live_codex=False):
     try:
         read = query_codex if kind == "codex" and live_codex else READERS[kind]
         result = read(name, profile, cfg, cwd)
-        if (kind == "codex" and previous.get("source") == "app-server" and not live_codex
+        if (kind == "codex" and previous.get("source") == "app-server" and result.get("source") == "local cache"
                 and (result.get("fetched_at") or 0) <= (previous.get("fetched_at") or 0)):
             # A timer must not replace a direct query with an older file.
+            # An explicit refresh should still report that its live query failed.
+            if live_codex:
+                raise ValueError("No fresh Codex list available. Kept the last verified catalogue.")
             result = dict(previous, checked_at=int(now))
         record.update(result)
         record["fetched_at"] = int(result.get("fetched_at") or now)
@@ -483,9 +486,12 @@ class Lock(object):
             self.handle.close()
 
 
-def refresh(cfg, only=None, force=False, cwd=None, now=None, probe_claude=False, live_codex=False):
+def refresh(cfg, only=None, force=False, cwd=None, now=None, probe_claude=False, live_codex=False,
+            require_lock=False):
     with Lock(wait=False) as held:
         if not held:
+            if require_lock:
+                raise ValueError("Another model refresh is running. Try again after it finishes.")
             return {}
         return _refresh(cfg, only, force, cwd, now, probe_claude, live_codex)
 
@@ -806,7 +812,8 @@ def summary_rows(cfg):
                      "model": model,
                      "effort": effort or entry.get("default_effort") or (
                          split_effort(model)[1] if kind in ("antigravity", "cursor") else None),
-                     "where": where, "newest": data.get("top"),
+                     "where": where, "first": data.get("top"), "default": data.get("default"),
+                     "pinned": bool(profile.get("model") or profile.get("effort")),
                      "levels": efforts_for(kind, data, model),
                      "aliases": data.get("aliases"),
                      "count": len(data.get("models") or []),
@@ -821,7 +828,7 @@ def print_report(cfg):
         lines.append("%s (%s, %d models, checked %s)" % (row["account"], row["kind"], row["count"], when))
         lines.append("  runs:    %s%s  [%s]" % (row["model"], ", %s" % row["effort"] if row["effort"] else "",
                                                 row["where"]))
-        lines.append("  first:   %s" % (row["newest"] or "not listed"))
+        lines.append("  first:   %s" % (row["first"] or "not listed"))
         lines.append("  levels:  %s" % (", ".join(row["levels"]) if row["levels"] else
                                         "not listed by the client"))
         if row["aliases"]:
@@ -832,7 +839,9 @@ def print_report(cfg):
 
 
 def set_model(cfg_path, name, model, effort=None):
-    with Lock():
+    with Lock() as held:
+        if not held:
+            raise SystemExit("models.py: cannot lock the model settings")
         return _set_model(cfg_path, name, model, effort)
 
 
@@ -843,10 +852,19 @@ def _set_model(cfg_path, name, model, effort=None):
     if not entry:
         raise SystemExit("models.py: no account called %s" % name)
     _, kind, _ = entry
+    target = cfg["accounts"][name] if name in (cfg.get("accounts") or {}) else cfg[name]
+    if model is None:
+        if "model" not in target and "effort" not in target:
+            return "%s already follows the client settings." % label(name, target)
+        swlib.backup_once(cfg_path)
+        target.pop("model", None)
+        target.pop("effort", None)
+        swlib.write_json_atomic(cfg_path, cfg)
+        return "%s now follows the client settings." % label(name, target)
     data = load(name)
     if data.get("models") and offered(kind, data, model) is False:
-        raise SystemExit("models.py: %s is not on %s's list" % (model, name))
-    target = cfg["accounts"][name] if name in (cfg.get("accounts") or {}) else cfg[name]
+        raise SystemExit("models.py: %s is not on %s's list. Refresh with models %s --refresh." %
+                         (model, name, name))
     if not model.strip() or model.startswith("-") or any(c.isspace() for c in model):
         raise SystemExit("models.py: invalid model id")
     effective_effort = effort or effective(name, kind, target, cfg, data)[1]

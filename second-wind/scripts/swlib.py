@@ -614,9 +614,36 @@ def load_models(name):
     try:
         with open(models_path(name)) as handle:
             data = json.load(handle)
-        return data if isinstance(data, dict) else {}
-    except Exception:
+        if not isinstance(data, dict):
+            raise ValueError
+        rows = data.get("models", [])
+        if not isinstance(rows, list):
+            raise ValueError
+        for row in rows:
+            if not isinstance(row, dict) or not isinstance(row.get("id"), str) or not row["id"].strip():
+                raise ValueError
+            for key in ("efforts", "family_efforts"):
+                levels = row.get(key)
+                if levels is not None and (not isinstance(levels, list)
+                                           or any(not isinstance(level, str) for level in levels)):
+                    raise ValueError
+        for key in ("aliases", "newest", "alias_errors", "pins"):
+            if key in data and data[key] is not None and not isinstance(data[key], dict):
+                raise ValueError
+        for key in ("checked_at", "fetched_at"):
+            if data.get(key) is not None:
+                value = number(data[key])
+                if value is None or value < 0:
+                    raise ValueError
+                data[key] = int(value)
+        for key in ("error", "top", "default", "top_family", "source"):
+            if data.get(key) is not None and not isinstance(data[key], str):
+                raise ValueError
+        return data
+    except OSError:
         return {}
+    except (TypeError, ValueError, OverflowError):
+        return {"error": "Unreadable model cache. Refresh the model list."}
 
 
 # What each Claude alias is for, in a picker row. The model behind the alias

@@ -226,6 +226,42 @@ class FindingTests(Base):
 
 
 class ReviewFixTests(Base):
+    def test_reset_removes_only_our_overrides_and_leaves_client_settings_alone(self):
+        self.cfg["codex"].update(model="gpt-a", effort="medium")
+        self.write_cfg()
+        settings = self.codex_home / "config.toml"
+        settings.write_text('model = "gpt-b"\nmodel_reasoning_effort = "high"\n')
+        before = settings.read_bytes()
+        models.set_model(swlib.config_path(), "codex", None)
+        after = swlib.load_config()
+        self.assertNotIn("model", after["codex"])
+        self.assertNotIn("effort", after["codex"])
+        self.assertEqual(settings.read_bytes(), before)
+        by_name = {row["name"]: row for row in models.summary_rows(after)}
+        self.assertEqual((by_name["codex"]["model"], by_name["codex"]["effort"]), ("gpt-b", "high"))
+        self.assertFalse(by_name["codex"]["pinned"])
+
+    def test_malformed_model_cache_never_drives_recommendations_or_crashes(self):
+        for bad in (dict(models=[{}]), dict(models=17), dict(models=[dict(id="bad", efforts=[3])]),
+                    dict(fetched_at="bad"), dict(fetched_at="nan")):
+            self.save("codex", **bad)
+            row = next(row for row in models.summary_rows(self.cfg) if row["name"] == "codex")
+            self.assertEqual(row["count"], 0)
+            self.assertIn("Unreadable model cache", row["error"])
+
+    def test_explicit_refresh_reports_lock_and_older_fallback(self):
+        with models.Lock() as held:
+            self.assertTrue(held)
+            with self.assertRaisesRegex(ValueError, "Another model refresh"):
+                models.refresh(self.cfg, require_lock=True)
+        self.save("codex", source="app-server", models=[dict(id="verified")], default="verified")
+        fallback = dict(models=[dict(id="older")], source="local cache", fetched_at=int(self.now) - 600)
+        with mock.patch.object(models, "query_codex", return_value=fallback):
+            row = models.refresh_one("codex", "codex", {}, self.cfg, str(self.home), live_codex=True)
+        self.assertIn("No fresh Codex list", row["error"])
+        self.assertEqual(row["default"], "verified")
+        self.assertEqual(row["fetched_at"], int(self.now))
+
     def test_effective_model_can_come_from_single_quoted_toml(self):
         self.save_codex(("gpt-a", "list", ["high"]), ("gpt-b", "list", ["low"]))
         self.cfg["codex"]["effort"] = "low"

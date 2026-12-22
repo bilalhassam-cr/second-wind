@@ -1761,17 +1761,22 @@ def command_models(args):
         raise WindError("No model catalogue for this selection. Muse and Grok Bot manage their own models.")
     if args.probe_claude and not args.refresh:
         raise WindError("--probe-claude requires --refresh and spends Claude allowance")
-    if args.set and not selected:
-        raise WindError("Select an account before using --set MODEL")
+    if (args.set is not None or args.reset) and not selected:
+        raise WindError("Select an account before using --set MODEL or --reset")
+    if args.reset and args.refresh:
+        raise WindError("--reset is a local change. Run --refresh separately.")
     if args.effort and not args.set:
         raise WindError("Use --effort with --set MODEL")
     updates = {}
     if args.refresh:
-        updates = models.refresh(raw, only=names, force=True, live_codex=True, probe_claude=args.probe_claude)
+        updates = models.refresh(raw, only=names, force=True, live_codex=True,
+                                 probe_claude=args.probe_claude, require_lock=True)
     failures = {name: row["error"] for name, row in updates.items() if row.get("error")}
-    if args.set:
+    if args.set is not None or args.reset:
         if failures:
             raise WindError("Model refresh failed. The account was left unchanged.")
+        if args.refresh and selected not in updates:
+            raise WindError("Refresh skipped. Use --set alone or explicitly allow a Claude probe.")
         try:
             message = models.set_model(config_path(), selected, args.set, args.effort)
         except SystemExit as exc:
@@ -1843,7 +1848,9 @@ def parser() -> argparse.ArgumentParser:
     models.add_argument("account", nargs="?", help="show every model for this account")
     models.add_argument("--refresh", action="store_true", help="query supported clients now")
     models.add_argument("--probe-claude", action="store_true", help="also send short prompts using Claude allowance")
-    models.add_argument("--set", metavar="MODEL", help="save a model in Second Wind for one account")
+    selection = models.add_mutually_exclusive_group()
+    selection.add_argument("--set", metavar="MODEL", help="save a model in Second Wind for one account")
+    selection.add_argument("--reset", action="store_true", help="remove this account's Second Wind model and effort pins")
     models.add_argument("--effort", help="save this thinking level with --set")
     models.add_argument("--json", action="store_true")
     models.set_defaults(handler=command_models)
@@ -1918,10 +1925,14 @@ def parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     os.umask(0o077)
+    args = None
     try:
         args = parser().parse_args(sys.argv[1:] or ["start"])
         return args.handler(args)
     except (WindError, OSError, subprocess.SubprocessError, ValueError) as exc:
+        if getattr(args, "json", False):
+            print(json.dumps({"ok": False, "accounts": [], "error": swlib.scrub(str(exc))}))
+            return 2
         print(f"second-wind: {exc}", file=sys.stderr)
         return 2
 
