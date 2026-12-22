@@ -223,6 +223,36 @@ else: time.sleep(20)
         self.assertEqual(result.returncode, 124, result.stderr)
         self.assertIn('timed out', result.stderr)
 
+    def test_timeout_stays_bounded_when_an_independent_helper_keeps_the_pipe(self):
+        import signal
+        self.fake("claude", """import sys,json,subprocess,time
+from pathlib import Path
+if sys.argv[1] == 'auth':
+ print(json.dumps(dict(loggedIn=True,authMethod='claude.ai',email='personal@example.com')))
+else:
+ helper=subprocess.Popen([sys.executable,'-c','import time; time.sleep(20)'],start_new_session=True)
+ Path('helper.pid').write_text(str(helper.pid))
+ print('partial reply',flush=True)
+ time.sleep(20)
+""")
+        prompt = self.root / "prompt"
+        prompt.write_text("check the deadline")
+        pid = self.workspace / "helper.pid"
+        try:
+            result = subprocess.run([sys.executable, str(SCRIPT), "run", "claude-personal",
+                                     "--review", "--timeout", "1", "--prompt-file", str(prompt),
+                                     "--workspace", str(self.workspace)],
+                                    capture_output=True, text=True, timeout=9, env=self.env)
+            self.assertTrue(pid.is_file())
+            self.assertEqual(result.returncode, 124, result.stderr)
+            self.assertIn("timed out", result.stderr)
+        finally:
+            if pid.exists():
+                try:
+                    os.kill(int(pid.read_text()), signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+
     def test_review_allows_only_read_tools_and_disables_hooks(self):
         result = self.task('claude-personal', '--review')
         self.assertEqual(result.returncode, 0, result.stderr)

@@ -393,6 +393,8 @@ def run_process(command: list[str], *, env: dict[str, str], cwd: Path, prompt: s
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         start_new_session=True,
     )
     previous_term = signal.getsignal(signal.SIGTERM)
@@ -404,6 +406,11 @@ def run_process(command: list[str], *, env: dict[str, str], cwd: Path, prompt: s
             os.killpg(process.pid, sig)
         except ProcessLookupError:
             pass
+        except PermissionError:
+            # macOS can report EPERM for a group whose only member is
+            # already a zombie. Reap that child without masking real errors.
+            if process.poll() is None:
+                process.send_signal(sig)
     try:
         output, diagnostics = process.communicate(prompt, timeout=timeout)
         return process.returncode, output, False, diagnostics
@@ -413,7 +420,19 @@ def run_process(command: list[str], *, env: dict[str, str], cwd: Path, prompt: s
             output, diagnostics = process.communicate(timeout=2)
         except subprocess.TimeoutExpired:
             stop(signal.SIGKILL)
-            output, diagnostics = process.communicate()
+            # An updater or daemon may have started its own session and kept
+            # the pipes. Never let that turn a timeout into an infinite wait.
+            try:
+                output, diagnostics = process.communicate(timeout=1)
+            except subprocess.TimeoutExpired as remaining:
+                def partial(data):
+                    return data.decode("utf-8", "replace") if isinstance(data, bytes) else (data or "")
+                output, diagnostics = partial(remaining.output), partial(remaining.stderr)
+                for stream in (process.stdin, process.stdout, process.stderr):
+                    with contextlib.suppress(OSError):
+                        stream.close()
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    process.wait(timeout=1)
         if isinstance(exc, KeyboardInterrupt):
             return 130, output, False, diagnostics
         return 124, output, True, diagnostics
