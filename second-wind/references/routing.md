@@ -1,4 +1,4 @@
-# Routing: the picker, the presets and the route files
+# Routing in Claude Code
 
 `/second-wind` asks three questions and writes one file. This is what the
 answers mean and what the files hold.
@@ -42,44 +42,31 @@ options are how to choose, not the full inventory.
 
 ## Presets, per subscription
 
-`route.py --destinations` prints these with their descriptions, so the picker
-never shows a bare model name.
+Use `route.py --destinations` to see the actual rows for this installation.
+There are up to four suggestions per worker. A configured `picker.models` list
+takes precedence. `default` means the picker sends no model override.
 
-| Worker | Presets |
-|---|---|
-| Personal Claude (`secondary`) | `claude-fable-5-2/high`, `claude-opus-5-5/high`, `claude-sonnet-5-5/medium`, `claude-haiku-5-5/low` |
-| Codex | `gpt-6.1-sol/high`, `gpt-6.1-sol/medium`, `gpt-6-astra/high` |
-| Grok Build | `default/high`, `default/medium` |
-| Cursor Agent | `default` |
+* Codex uses the selected profile's catalogue, including its own supported
+  effort levels. Run `models ACCOUNT --refresh` first. A profile without a
+  catalogue falls back to `default`. Never assume that the same model or
+  reasoning level exists in every workspace.
+* Claude can use the exact model IDs returned by a permitted probe. A probe
+  sends real prompts. Before choosing an unverified preset, confirm that the
+  client and account support it.
+* Grok can use the client model with high or medium reasoning effort.
+  Cursor includes variants in its model ID and has no separate effort option.
 
-`default` in the model position means pass no model, so the account's own is
-used. Grok's effort goes out as `--reasoning-effort`; Cursor takes no effort flag
-at all; Codex takes the efforts each model lists in its home's
-`models_cache.json` (on 1 October 2026, `low` to `xhigh` on every model, `max` on
-most and `ultra` on some), and any of them can be put in the config. Override per
-worker with
-`setup.py --write --picker-models codex=gpt-6.1-sol/xhigh,codex=gpt-6.1-sol/medium`,
-which is carried forward on later writes.
-
-The Claude presets name exact models, not `opus` or `sonnet`. An alias resolves
-inside whichever client runs the worker, and an older client keeps its old
-target: one install still sent `opus` to Opus 5 after Opus 5.5 shipped. A model
-newer than the client is refused with the version it needs, which
-`references/troubleshooting.md` covers. No worker has more than four presets,
-because they are offered as one question and a question takes four options.
+For a manual override, pass `--picker-models codex=MODEL/LEVEL,codex=default`
+with the desired IDs as part of a full wizard write. This controls suggestions.
+`models ACCOUNT --set MODEL` changes the account preference itself. See
+[configuration](config.md) for both settings.
 
 ## Keeping the work here
 
-There is no route to write for "keep it here", and **the skill cannot change the
-session's model itself**. Offer the presets below and then give the exact lines
-to type, because that is the only thing that changes a running session:
-
-| Preset | Type this | For |
-|---|---|---|
-| Fable 5.2, high | `/model claude-fable-5-2` then `/effort high` | The default. Long deliverables. |
-| Opus 5.5, high | `/model claude-opus-5-5` then `/effort high` | Hard reasoning, spends heavily. |
-| Sonnet 5.5, medium | `/model claude-sonnet-5-5` then `/effort medium` | Everyday tasks, light on the allowance. |
-| Haiku 5.5, low | `/model claude-haiku-5-5` then `/effort low` | The cheapest pass. |
+Keep work in the current session without arming a new route. A calling skill
+cannot change this session's model. Check the actual choices in `/model` and
+`/effort`. If a route was already armed, use `/second-wind off` and verify the
+result with `route.py --show`.
 
 ## The route files
 
@@ -107,19 +94,18 @@ desktop arming replaced a picker route somebody was already using. Now a route
 applies only in the session that armed it, and two chats can each be routed
 somewhere without touching each other.
 
-The guard reads **this session's file first, then the global one**, so a route
-armed here beats one left applying everywhere. A route more than 12 hours old is
-ignored and its file deleted by whichever reader meets it. `--here` finds the
-current session id in the desktop app's own store, by the directory it is
-running in, and falls back to every session with a printed note when it cannot.
-A bare word in `mode`, such as `codex` on its own, stays global: that is what
-somebody echoing into the file expects.
+The guard reads the current session's file first and then the global route.
+JSON routes expire after 12 hours. A legacy bare word in `mode` remains global.
+`--here` prefers `CLAUDE_CODE_SESSION_ID` and can use a unique matching chat
+in the desktop store. Missing or ambiguous session IDs leave routing unchanged.
+Use `--session ID` for a specific chat. Only explicit `--all` arms a global route.
+A picker event without a valid session cannot change a global route.
 
 ## route.py
 
 ```bash
 python3 "$SW/scripts/route.py" --destinations
-python3 "$SW/scripts/route.py" --set codex --model gpt-6.1-sol --effort high --here
+python3 "$SW/scripts/route.py" --set codex --here
 python3 "$SW/scripts/route.py" --set personal --mode review --all
 python3 "$SW/scripts/route.py" --show
 python3 "$SW/scripts/route.py" --clear
@@ -140,7 +126,7 @@ session's route the same way.
 
 ## The model picker, in a terminal only
 
-`/model second-wind/personal`, or `/model second-wind/codex/gpt-6.1-sol/high`, routes
+`/model second-wind/personal`, or `/model second-wind/codex/MODEL/LEVEL`, routes
 as well. The switch is refused on purpose: the session keeps its model and the
 next tasks go to that worker through the runner, scoped to that session. Picking
 any normal model clears that session's route and leaves every other one alone.

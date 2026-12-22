@@ -69,9 +69,11 @@ def main():
     route = swlib.parse_route(target, cfg)
     # Scoped to the session that picked the row. A route armed in one session
     # used to tell every other one to send its work away.
-    session = payload.get("session_id")
+    session = swlib.specific_session(payload.get("session_id"))
 
     if not route:
+        if session is None:
+            return 0
         # This session's own route, and the global one when that is what was
         # routing here. A route armed in another session is left alone: picking
         # a model here is not a decision about that chat.
@@ -86,6 +88,9 @@ def main():
     if route["worker"] not in swlib.enabled_roles(cfg):
         return block("second-wind: that worker is not connected; run setup.")
 
+    if session is None:
+        return block("second-wind: this session could not be identified. No route changed. "
+                     "Use /second-wind for a single task.")
     swlib.write_mode(route, session_id=session)
     swlib.field_note("route", cfg=cfg, source="picker", worker=route["worker"],
                      model=route.get("model"), effort=route.get("effort"))

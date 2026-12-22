@@ -22,9 +22,8 @@ so two chats can each be routed somewhere without overwriting each other.
 everywhere.
 
 `--here` finds this session's id in the desktop app's own store, by the
-directory it is running in. When it cannot, it says so and falls back to a route
-that applies everywhere, because a route nobody can scope is still better than
-silently arming nothing.
+directory it is running in. If the session is missing or ambiguous, stop.
+Only an explicit --all can create a route for every session.
 """
 import argparse
 import os
@@ -44,18 +43,16 @@ def fail(message, code=2):
 def here_session(a):
     """This session's id, from `--session` or the desktop app's own store, or
     None when nothing can name it."""
-    if a.session:
-        return a.session.strip()
+    if a.session is not None:
+        return swlib.specific_session(a.session)
     # Claude Code hands every command it runs its own session id, which is
     # the id a hook is given. Asked first: the store can only say which
     # session was last active in this folder, and two chats can share one.
     named = os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip()
     if named:
-        return named
-    record = swlib.desktop_session_here()
-    session = (record or {}).get("cliSessionId")
-    return session.strip() if isinstance(session, str) and session.strip() \
-        else None
+        return swlib.specific_session(named)
+    record = swlib.desktop_session_here(unique=True)
+    return swlib.specific_session((record or {}).get("cliSessionId"))
 
 
 def scope(a):
@@ -66,8 +63,8 @@ def scope(a):
     session = here_session(a)
     if session:
         return session, ""
-    return EVERY_SESSION, ("this session could not be identified, so the route "
-                           "applies to every session until cleared")
+    return None, ("this session could not be identified unambiguously. No route changed. "
+                  "Use --session ID for the intended chat or --all only for every session.")
 
 
 def route_from(a):
@@ -114,6 +111,8 @@ def cmd_set(a):
     if not route:
         return fail(problem, 1)
     session, note = scope(a)
+    if not session:
+        return fail(note)
     swlib.write_mode(route, source="chat", session_id=session)
     swlib.field_note("route", source="chat", worker=route["worker"],
                      model=route.get("model"), effort=route.get("effort"),
@@ -258,6 +257,8 @@ def build_parser():
 def main():
     ap = build_parser()
     a = ap.parse_args()
+    if a.session is not None and not swlib.specific_session(a.session):
+        return fail("invalid --session ID. Only --all selects every session.")
     if len([x for x in (a.session, a.here, a.all) if x]) > 1:
         return fail("pick one of --session, --here or --all")
     if a.clear:

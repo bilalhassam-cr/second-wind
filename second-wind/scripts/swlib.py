@@ -888,6 +888,14 @@ def routes_dir():
     return os.path.join(sw_home(), "routes")
 
 
+def specific_session(session_id):
+    """An actual chat ID. Never turn a missing or malformed scope into a global route."""
+    if not isinstance(session_id, str):
+        return None
+    value = session_id.strip()
+    return value if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,119}", value) else None
+
+
 def route_slug(session_id):
     """A session id as one filename, or None when no single session is named.
 
@@ -1326,15 +1334,15 @@ def _activity(record, path):
         return 0.0
 
 
-def desktop_session_here(cwd=None, now=None):
+def desktop_session_here(cwd=None, now=None, *, unique=False):
     """The desktop app's record for the session running in this directory.
 
     A chat command has no way to ask Claude Code for its own session id, and a
     route has to be scoped to a session or it applies to all of them. The store
     is the only place the id is written down, so the record whose ``cwd`` is
     this directory and whose activity is the most recent is taken as this
-    session. None means no answer, whatever the reason, and the caller says so
-    rather than guessing.
+    session. For changes to routing, unique=True refuses ambiguity. The most
+    recently active session is not necessarily the one making this request.
     """
     if not os.environ.get("SW_DESKTOP_STORE") and sys.platform != "darwin":
         return None
@@ -1361,6 +1369,8 @@ def desktop_session_here(cwd=None, now=None):
                 continue
         except OSError:
             continue
+        if unique and best and session.strip() != best["cliSessionId"].strip():
+            return None
         when = _activity(record, path)
         if latest is None or when > latest:
             best, latest = record, when

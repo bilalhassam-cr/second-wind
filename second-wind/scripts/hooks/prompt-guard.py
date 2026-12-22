@@ -240,8 +240,8 @@ def main():
     # the API has never heard of and every prompt fails. The app's own session
     # file is the only place that shows up. Arm the route the picker would have
     # armed, and say what to do, because the prompt cannot succeed either way.
-    session = payload.get("session_id") if isinstance(payload, dict) else None
-    typed = swlib.desktop_session_model(session)
+    session = swlib.specific_session(payload.get("session_id")) if isinstance(payload, dict) else None
+    typed = swlib.desktop_session_model(session) if session else None
     if str(typed or "").strip().lower() in ("second-wind", "second wind"):
         # The skill's own name, typed where a model goes. It is the picker
         # somebody wanted, and the picker is a command, not a model.

@@ -768,11 +768,10 @@ class ModelRoute(Base):
             "hook_event_name": "PreModelSwitch", "from_model": "claude-haiku-4-5",
             "to_model": to_model,
             "requested_model": to_model if requested is None else requested,
-            "source": "picker"}, **kwargs)
+            "source": "picker", "session_id": "test-chat"}, **kwargs)
 
     def mode(self):
-        with open(os.path.join(self.home, "mode")) as handle:
-            return json.load(handle)
+        return self.route("test-chat")
 
     def blocked(self, stdout):
         data = json.loads(stdout)
@@ -848,10 +847,16 @@ class ModelRoute(Base):
         self.assertFalse(os.path.exists(
             os.path.join(self.home, "routes", session + ".json")))
 
-    def test_an_event_with_no_session_id_arms_a_route_for_every_session(self):
+    def test_unscoped_or_invalid_events_cannot_arm_or_clear_a_global_route(self):
         self.write_config()
-        self.blocked(self.switch("second-wind/codex"))
-        self.assertNotIn("session_id", self.mode())
+        for value in (None, " ", "*", 47, "../../other"):
+            payload = {"to_model": "second-wind/codex", "session_id": value}
+            reason = self.blocked(self.run_hook("model-route.py", payload))
+            self.assertIn("No route changed", reason)
+            self.assertFalse(os.path.exists(os.path.join(self.home, "mode")))
+        self.touch("mode", "codex")
+        self.assertEqual(self.run_hook("model-route.py", {"to_model": "opus"}).strip(), "")
+        self.assertTrue(os.path.exists(os.path.join(self.home, "mode")))
 
     def test_a_model_and_effort_row_records_both(self):
         self.write_config()

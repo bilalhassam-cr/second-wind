@@ -1873,12 +1873,28 @@ class RouteCli(Base):
         self.assertFalse(os.path.exists(swlib.mode_path()),
                          "one session's route must not land in the global file")
 
-    def test_here_falls_back_to_every_session_and_says_so(self):
+    def test_missing_scope_never_arms_a_global_route(self):
         self.write_config(codex={"enabled": True})
-        done = self.run_route("--set", "codex", "--here")
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn("this session could not be identified", done.stdout)
-        self.assertEqual(self.route()["session_id"], "*")
+        for options in ([], ["--here"], ["--session", "*"], ["--session", ""],
+                        ["--session", "bad/id"], ["--session", "  "]):
+            done = self.run_route("--set", "codex", *options)
+            self.assertEqual(done.returncode, 2, done.stderr)
+            self.assertIn("--session", done.stderr)
+            self.assert_nothing_armed()
+        self.assertEqual(self.run_route("--set", "codex", session_env="*").returncode, 2)
+        self.assert_nothing_armed()
+
+    def test_ambiguous_desktop_folder_leaves_existing_routes_untouched(self):
+        self.write_config(codex={"enabled": True})
+        store = self.session_entry()
+        swlib.write_json_atomic(os.path.join(store, "outer", "inner", "local_other.json"),
+                                {"cliSessionId": "someone-else", "cwd": self.where, "lastActivityAt": 5000})
+        self.assertEqual(self.run_route("--set", "codex", "--here", store=store).returncode, 2)
+        self.assert_nothing_armed()
+        self.assertEqual(self.run_route("--set", "codex", "--session", self.SESSION, store=store).returncode, 0)
+        self.assertEqual(self.route(self.SESSION)["worker"], "codex")
+        self.assertIn("nothing was cleared", self.run_route("--clear", store=store).stdout)
+        self.assertEqual(self.route(self.SESSION)["worker"], "codex")
 
     def test_a_named_session_and_a_mode(self):
         self.write_config(secondary={"enabled": True, "label": "spare Claude"})
