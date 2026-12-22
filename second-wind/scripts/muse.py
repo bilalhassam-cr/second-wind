@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from pathlib import Path
 import secrets
 import signal
@@ -35,11 +36,54 @@ def identity(profile):
     except muse_window.MuseError as exc:
         raise sw.WindError(str(exc)) from None
     return {"email": profile.get("assistant") or "not pinned", "authMethod": "Muse app window",
-            "subscriptionType": "Muse", "identity_verified": screen.ok}
+            "subscriptionType": "Muse", "identity_verified": bool(screen.ok and profile.get("assistant"))}
 
 
 def state_path(profile):
     return sw.home_dir() / ("muse-" + hashlib.sha256(profile["_role"].encode()).hexdigest() + ".json")
+
+
+def mark_read(state):
+    if state["unread"]:
+        state["last_digest"] = muse_window.fingerprint(state["unread"][-1])
+        state["seen"] += len(state["unread"])
+        state["unread"] = []
+
+
+def doctor(args):
+    """Check the host and the existing window without opening or changing a chat."""
+    if sw.config_path().exists():
+        cfg = sw.load_config()
+        if args.account or any(p.get("kind") == "muse" for p in cfg["accounts"].values()):
+            _, profile = pick(args)
+        else:
+            profile = {}
+    elif args.account:
+        raise sw.WindError("no Muse account is configured yet")
+    else:
+        profile = {}
+    window = open_window(profile)
+    try:
+        window.backend.prepare(launch=False)
+        screen = window.screen()
+        if not screen.ok:
+            # Labels on an unknown page can include filenames and personal text.
+            raise muse_window.MuseError("show a single Muse chat and close any dialogs, then check again")
+        window.safe_to_act(screen)
+    except muse_window.MuseError as exc:
+        print("BLOCKED  " + str(exc))
+        return 3
+    if not profile:
+        print("AVAILABLE  Muse chat is visible. Use muse setup --assistant NAME to pin it.")
+    else:
+        path = state_path(profile)
+        state = json.loads(path.read_text()) if path.exists() else {}
+        if state.get("open") or state.get("unread"):
+            print("PENDING  Run muse check to collect the earlier task. Never resend.")
+            return 3
+        print("READY  Muse chat and assistant matched." if profile.get("assistant") else
+              "AUTH  Muse chat is visible. No assistant name is pinned.")
+    return 0
 
 
 def status_of(profile):
@@ -172,9 +216,10 @@ def run(args, config, profile):
             if path is not None:
                 finish(config, profile, path, workspace, mode, prompt, output, code, started, diagnostics, delivery)
                 if state and state["open"]:
+                    if window and window.title:
+                        state["title"] = window.title
                     if not interrupted:
-                        state["seen"] += len(state["unread"])
-                        state["unread"] = []
+                        mark_read(state)
                     if code in (0, 4):
                         state["open"] = False
                     sw.save_grokbot_state(spot, state)
@@ -205,8 +250,8 @@ def pick(args):
 def check(args):
     started = time.monotonic()
     config, profile = pick(args)
-    if args.wait < 0:
-        raise sw.WindError("wait must not be negative")
+    if not math.isfinite(args.wait) or args.wait < 0:
+        raise sw.WindError("wait must be a finite non-negative number")
     spot = state_path(profile)
     if not spot.exists():
         raise sw.WindError("nothing has been sent from this account; use read for the recent conversation")
@@ -215,18 +260,22 @@ def check(args):
     with Signals() as signals:
         try:
             window = open_window(profile)
-            window.open_job(state["title"], state["tag"])
-            held = list(state["unread"])
+            window.open_job(state["title"], state["tag"], main=state.get("main", False))
+            seen = state["seen"]
 
             def checkpoint(fresh):
-                if held + list(fresh) != state["unread"] or (window.title and window.title != state["title"]):
-                    state.update(unread=held + list(fresh), title=window.title or state["title"])
+                # Preserve any durable replies if a partially drawn chat
+                # temporarily shows fewer bubbles than the last snapshot.
+                if window.reply_start + len(fresh) < state["seen"] + len(state["unread"]):
+                    return
+                if fresh != state["unread"] or (window.title and window.title != state["title"]):
+                    state.update(unread=list(fresh), seen=window.reply_start, title=window.title or state["title"])
                     sw.save_grokbot_state(spot, state)
 
             # A job that already ended is only looked at; one still open is
             # given time to start.
-            _, outcome = window.collect(state["tag"], state["seen"] + len(held), window.clock() + args.wait, checkpoint,
-                                        patience=45 if state.get("open") else 0)
+            _, outcome = window.collect(state["tag"], seen, window.clock() + args.wait, checkpoint,
+                                        patience=45 if state.get("open") else 0, last_digest=state.get("last_digest"))
         except KeyboardInterrupt:
             interrupted, diagnostics = True, "Interrupted.\n"
         except Exception as exc:
@@ -259,8 +308,7 @@ def check(args):
             elif diagnostics:
                 print(diagnostics.rstrip(), file=sys.stderr)
             if not interrupted:
-                state["seen"] += len(state["unread"])
-                state["unread"] = []
+                mark_read(state)
                 if outcome == "settled":
                     state["open"] = False
                 sw.save_grokbot_state(spot, state)
@@ -286,6 +334,16 @@ def setup(args):
     existing = data.setdefault("accounts", {}).get(name)
     if existing and existing.get("kind") != "muse":
         raise sw.WindError("account name belongs to another client kind")
+    if existing:
+        if not args.assistant and existing.get("assistant"):
+            profile["assistant"] = existing["assistant"]
+        if not args.label:
+            profile["label"] = existing["label"]
+        path = state_path({"_role": name})
+        if path.exists() and existing.get("assistant") != profile.get("assistant"):
+            state = json.loads(path.read_text())
+            if state.get("open") or state.get("unread"):
+                raise sw.WindError("collect the pending Muse task before changing assistant")
     data["accounts"][name] = profile
     checked = sw.account(sw.normalise_config(data), name)
     # Proved against the window before anything is written.
@@ -297,7 +355,10 @@ def setup(args):
 
 def command(args):
     try:
-        return _command(args)
+        if args.action == "doctor":
+            return doctor(args)
+        with sw.conversation_lock("muse-window", "Muse"):
+            return _command(args)
     except muse_window.MuseError as exc:
         raise sw.WindError(str(exc)) from None
 
@@ -336,7 +397,7 @@ def _command(args):
 def add_parser(commands):
     muse = commands.add_parser("muse", help="talk to the assistant in the Muse desktop app")
     muse.add_argument("account", nargs="?")
-    muse.add_argument("action", choices=("read", "check", "drop", "screen", "setup"))
+    muse.add_argument("action", choices=("doctor", "read", "check", "drop", "screen", "setup"))
     muse.add_argument("--last", type=int, default=10)
     muse.add_argument("--wait", type=float, default=30)
     muse.add_argument("--account", dest="setup_account")

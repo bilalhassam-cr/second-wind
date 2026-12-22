@@ -1,5 +1,6 @@
 """The Muse window bridge, against a stand-in for the app. No Muse, no Mac."""
 import contextlib
+import ctypes
 import io
 import json
 import os
@@ -40,7 +41,7 @@ class FakeApp:
         self.allow_word = 'Allow for this task'
 
     # what the bridge may call
-    def prepare(self):
+    def prepare(self, launch=True):
         return False
 
     def in_use(self):
@@ -244,6 +245,45 @@ class ScreenTests(unittest.TestCase):
             self.assertIn(kept, report)
 
 
+@unittest.skipUnless(sys.platform == 'darwin', 'uses CoreFoundation, no live app')
+class BatchReaderTests(unittest.TestCase):
+    def test_one_batch_per_node_and_releases_previous_result(self):
+        mac = mw.Mac()
+        mac._load()
+        self.addCleanup(mac._release)
+        mac.app = 1
+        self.assertEqual(mac.cf.CFArrayGetCount(mac.attributes), len(mac.ATTRIBUTES))
+        # Real CF arrays and strings, with a synthetic AX provider and no
+        # Accessibility grant. Simulate unavailable fields using CFNull.
+        null = ctypes.c_void_p.in_dll(mac.cf, 'kCFNull').value
+        def array(items):
+            values = (ctypes.c_void_p * len(items))(*items)
+            ref = mac.cf.CFArrayCreate(None, values, len(items), None)
+            self.addCleanup(mac.cf.CFRelease, ref)
+            return ref
+        child = mac._name('child')
+        children = array([child])
+        def multiple(element, names, options, result):
+            fields = [null] * len(mac.ATTRIBUTES)
+            fields[0] = mac._name('AXApplication' if element == 1 else 'AXStaticText')
+            if element == 1:
+                fields[-1] = children
+            else:
+                fields[4] = mac._name('sample')
+            values = (ctypes.c_void_p * len(fields))(*fields)
+            result._obj.value = mac.cf.CFArrayCreate(None, values, len(fields), None)
+            return 0
+        with mock.patch.object(mac.ax, 'AXUIElementCopyMultipleAttributeValues', side_effect=multiple) as batch:
+            for _ in range(3):
+                self.assertEqual(mac.tree().children[0].value, 'sample')
+                self.assertEqual(len(mac.owned), 2)
+            self.assertEqual(batch.call_count, 6)
+        with mock.patch.object(mac.ax, 'AXUIElementCopyMultipleAttributeValues', return_value=1), \
+                mock.patch.object(mac, '_copy', return_value=None) as single:
+            self.assertFalse(any(mac._values(1)))
+            self.assertEqual(single.call_count, len(mac.ATTRIBUTES))
+
+
 class WindowTests(unittest.TestCase):
     def setUp(self):
         self.app = FakeApp()
@@ -309,7 +349,47 @@ class WindowTests(unittest.TestCase):
         with self.assertRaises(mw.NotSent):
             self.window.send('x', 'second-wind aa')
         self.assertNotIn(('press', 'Send'), self.app.actions)
-        self.assertEqual(self.app.actions[-1], ('type', ''))
+        self.assertNotIn(('type', ''), self.app.actions)
+
+    def test_draft_changed_by_person_is_never_sent_or_cleared(self):
+        def type_then_edit(target, text):
+            self.app.draft = text.replace("a b", "a  b")
+        self.app.set_value = type_then_edit
+        with self.assertRaises(mw.NotSent):
+            self.window.send('[second-wind aa] a b', 'second-wind aa')
+        self.assertEqual(self.app.draft, '[second-wind aa] a  b')
+        self.assertNotIn(('press', 'Send'), self.app.actions)
+
+    def test_recheck_assistant_and_person_before_press(self):
+        for attr, value in [('assistant', 'Other'), ('approval', True), ('used', True), ('busy', True)]:
+            app = FakeApp()
+            def change(target, text):
+                app.draft = text
+                setattr(app, attr, value)
+            app.set_value = change
+            with self.subTest(attr=attr), self.assertRaises(mw.NotSent):
+                window(app).send('[second-wind aa] x', 'second-wind aa')
+            self.assertEqual(app.actions, [('press', 'New side chat')])
+
+    def test_do_not_collect_replies_to_later_user_turns_or_quoted_tags(self):
+        messages = [('user', '[second-wind aa] hi'), ('assistant', 'first'),
+                    ('user', 'follow-up quoting [second-wind aa]'), ('assistant', 'private')]
+        self.assertEqual(mw.replies_after(messages, 'second-wind aa'), ['first'])
+        self.assertIsNone(mw.replies_after(messages[2:], 'second-wind aa'))
+
+    def test_duplicate_titles_and_untitled_recovery_do_not_navigate(self):
+        self.app.chats.append(dict(name='Boat repair', messages=[]))
+        with self.assertRaises(mw.MuseError):
+            self.window.open_job('Boat repair', 'second-wind aa')
+        with self.assertRaises(mw.MuseError):
+            self.window.open_job('', 'second-wind aa', main=False)
+        self.assertEqual(self.app.actions, [])
+
+    def test_do_not_restore_over_someone_elses_chat(self):
+        self.window.send('[second-wind aa] x', 'second-wind aa')
+        self.app.current = 1
+        self.window.restore()
+        self.assertEqual(self.app.current, 1)
 
     def test_an_approval_card_is_reported_and_never_pressed(self):
         self.app.plan = ['busy', ('say', 'I need to write a file.'), 'approval']
@@ -474,8 +554,43 @@ class RunnerTests(unittest.TestCase):
         pressed = len(self.app.actions)
         self.assertEqual(self.cli('muse', 'drop')[0], 0)
         self.assertEqual(len(self.app.actions), pressed)
-        self.app.approval, self.app.plan = False, ['busy', ('say', 'Fresh.'), 'idle']
+        self.app.approval, self.app.busy = False, False  # user resolved the previous task
+        self.app.plan = ['busy', ('say', 'Fresh.'), 'idle']
         self.assertEqual(self.run_job('--work')[:2], (0, 'Fresh.\n'))
+
+    def test_approval_card_disappearing_does_not_swallow_the_reply(self):
+        self.app.plan = ['busy', ('say', 'First.'), 'approval']
+        self.assertEqual(self.run_job('--work')[:2], (124, 'First.\n'))
+        self.assertEqual(self.state()['seen'], 1)
+        self.app.approval, self.app.busy = False, False
+        self.app.sender['messages'].append(('assistant', 'Done.'))
+        self.assertEqual(self.cli('muse', 'check')[:2], (0, 'Done.\n'))
+
+    def test_check_collects_a_bubble_completed_in_place_once(self):
+        self.app.plan = ['busy', ('say', 'Part')]
+        self.assertEqual(self.run_job('--review', '--timeout', '4')[:2], (124, 'Part\n'))
+        self.app.sender['messages'][-1] = ('assistant', 'Part one completed.')
+        self.app.busy = False
+        self.assertEqual(self.cli('muse', 'check')[:2], (0, 'Part one completed.\n'))
+        self.assertEqual(self.state()['seen'], 1)
+        self.assertIn('no new replies', self.cli('muse', 'check')[1])
+
+    def test_doctor_does_not_act_or_print_messages(self):
+        code, out, err = self.cli('muse', 'doctor')
+        self.assertEqual(code, 0)
+        self.assertNotIn('Earlier talk.', out + err)
+        self.app.draft = 'private notes'
+        code, out, err = self.cli('muse', 'doctor')
+        self.assertEqual(code, 3)
+        self.assertNotIn('private notes', out + err)
+        self.assertEqual(self.app.actions, [])
+
+    def test_desktop_lock_rejects_competing_writers_and_collectors(self):
+        with sw.conversation_lock('muse-window', 'Muse'):
+            self.assertEqual(self.run_job('--review')[0], 2)
+            self.assertIn('already in use', self.cli('muse', 'drop')[2])
+        self.assertEqual(self.app.actions, [])
+        self.assertEqual(self.run_job('--review')[0], 0)
 
     def test_a_finished_assistant_that_said_nothing_is_exit_4(self):
         self.app.plan = ['busy', 'idle']

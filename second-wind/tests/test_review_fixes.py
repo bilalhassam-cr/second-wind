@@ -218,6 +218,27 @@ class RefreshSpacing(Home):
 
 
 class Pruning(Home):
+    def test_subsequent_runs_skip_scan_until_policy_or_age_changes(self):
+        from unittest import mock
+        sw.prune_exchanges(self.root, 30)
+        with mock.patch.object(os, "scandir", wraps=os.scandir) as scan:
+            sw.prune_exchanges(self.root, 30)
+            scan.assert_not_called()
+            sw.prune_exchanges(self.root, 7)
+            self.assertEqual(scan.call_count, 1)
+        self.assertFalse(sw.EXCHANGE_NAME.match("20261201-015500-meeting-notes.md"))
+
+    def test_exchange_stays_under_its_cap_and_ledger_records_truncation(self):
+        conf = {"log": {"prune_days": 0, "max_exchange_kb": 1}, "log_dir": str(self.sw_home / "log")}
+        path = sw.exchange_path(conf, "x", self.root)
+        sw.record_exchange(path, name="x", profile={"label": "x", "kind": "claude"},
+                           status={"email": "user@example.com"}, workspace=self.root,
+                           mode="review", command=["c"], prompt="p", output="café" * 800,
+                           returncode=0, elapsed=1.0, config=conf)
+        self.assertLessEqual(path.stat().st_size, 1024)
+        self.assertIn("capped on disk", path.read_text())
+        self.assertTrue(json.loads(next(path.parent.glob("*.jsonl")).read_text())["truncated"])
+
     def test_only_exchanges_are_pruned(self):
         notes = self.root / "notes"
         notes.mkdir(mode=0o700)

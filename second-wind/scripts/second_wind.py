@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import datetime as dt
 import json
@@ -34,7 +35,8 @@ VENDOR_KEYS = (
 
 ROLE_NAMES = ("primary", "secondary", "codex", "codex2", "codex3", "grok", "cursor")
 # What exchange_path and the migration write, and so what pruning may remove.
-EXCHANGE_NAME = re.compile(r"^(?:legacy-codex-wind-)?\d{8}-\d{6}-.+\.md$")
+EXCHANGE_NAME = re.compile(r"^(?:legacy-codex-wind-\d{8}-\d{6}-.+|"
+                           r"\d{8}-\d{6}-(?:\d{6}-)?\d+-[A-Za-z0-9_-]+-.*)\.md$")
 # A worker that has run out of allowance, in the vendors' own words. Matched
 # only on a failed run, so a reply that discusses limits is never mistaken.
 OUT_OF_ALLOWANCE = re.compile(
@@ -49,6 +51,28 @@ class GrokBotRefused(RuntimeError):
 
 class WindError(RuntimeError):
     pass
+
+
+@contextlib.contextmanager
+def conversation_lock(key: str, label: str):
+    """Serialise a desktop window or a bot cursor, including the pre-send check.
+
+    Atomic JSON replaces alone cannot keep two callers from both observing an
+    idle destination. Keep the inode in place. The OS drops the lock on exit.
+    """
+    try:
+        import fcntl
+    except ImportError:
+        raise WindError(f"{label} requires a system with file locking (macOS or Linux)") from None
+    folder = home_dir() / "locks"
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path = folder / (hashlib.sha256(key.encode()).hexdigest() + ".lock")
+    with os.fdopen(os.open(path, os.O_CREAT | os.O_WRONLY, 0o600), "w") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise WindError(f"{label} is already in use by Second Wind. Let it finish, then check for replies.") from None
+        yield
 
 
 def home_dir() -> Path:
@@ -355,7 +379,7 @@ def exchange_path(config: dict[str, Any], name: str, workspace: Path) -> Path:
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     if directory.stat().st_mode & 0o777 != 0o700:
         raise WindError(f"exchange directory must be private (mode 700): {directory}")
-    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     slug = "".join(c if c.isalnum() or c in "-_" else "_" for c in workspace.name)[:40]
     return directory / f"{stamp}-{os.getpid()}-{name}-{slug}.md"
 
@@ -428,8 +452,11 @@ def record_exchange(
                       "- No subprocess is started and no credential is read.\n"
                       "- Credentials kept: none; the Muse app's own sign-in, through its window\n", text, count=1)
     cap = int((config.get("log") or {}).get("max_exchange_kb", 200)) * 1024
-    if len(text.encode()) > cap:
-        text = text.encode()[:cap].decode("utf-8", errors="ignore") + "\n[Exchange capped on disk; stdout was complete.]\n"
+    encoded = text.encode()
+    truncated = len(encoded) > cap
+    if truncated:
+        notice = "\n[Exchange capped on disk; stdout was complete.]\n"
+        text = encoded[:cap - len(notice.encode())].decode("utf-8", errors="ignore") + notice
     path.write_text(text)
     path.chmod(0o600)
     row = {"ts": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -437,7 +464,7 @@ def record_exchange(
            "cwd": str(workspace), "model": model, "effort": effort, "exit": returncode,
            "duration_s": elapsed, "prompt_bytes": len(prompt.encode()), "reply_bytes": len(output.encode()),
            "exchange": str(path), "sandbox": sandbox, "browser_guard": guard,
-           "truncated": len(text.encode()) > cap}
+           "truncated": truncated}
     ledger = path.parent / (dt.datetime.now().strftime("%Y-%m") + ".jsonl")
     fd = os.open(ledger, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
     try:
@@ -446,11 +473,41 @@ def record_exchange(
         os.close(fd)
     days = int((config.get("log") or {}).get("prune_days", 30))
     if days > 0:
-        # Only files this runner named. The folder is the user's to choose,
-        # and a bare *.md once took month-old notes with it.
-        for old in path.parent.glob("*.md"):
-            if EXCHANGE_NAME.match(old.name) and old.stat().st_mtime < time.time() - days * 86400:
-                old.unlink()
+        try:
+            prune_exchanges(path.parent, days)
+        except OSError as exc:
+            # The exchange is already committed. A housekeeping failure
+            # must never tell the caller that nothing was sent.
+            print(f"second-wind: could not prune old exchanges: {exc}", file=sys.stderr)
+
+
+def prune_exchanges(folder: Path, days: int):
+    """Avoid scanning a large history on every call. A changed retention
+    period takes effect on the next run, even within the same hour."""
+    now = time.time()
+    marker = folder / ".second-wind-retention"
+    try:
+        if 0 <= now - marker.stat().st_mtime < 3600 and marker.read_text() == str(days):
+            return
+    except (FileNotFoundError, UnicodeError):
+        pass
+    cutoff = now - days * 86400
+    with os.scandir(folder) as entries:
+        for old in entries:
+            if not EXCHANGE_NAME.match(old.name) or not old.is_file(follow_symlinks=False):
+                continue
+            try:
+                if old.stat(follow_symlinks=False).st_mtime < cutoff:
+                    os.unlink(old.path)
+            except FileNotFoundError:
+                pass  # another worker pruned it
+    fd, temporary = tempfile.mkstemp(dir=folder)
+    try:
+        with os.fdopen(fd, "w") as out:
+            out.write(str(days))
+        os.replace(temporary, marker)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
 
 
 def command_status(args: argparse.Namespace) -> int:
@@ -630,9 +687,12 @@ def command_run(args: argparse.Namespace) -> int:
     if getattr(args, "main_chat", False) and profile.get("kind") != "muse":
         raise WindError("--main-chat is only available for Muse")
     if profile.get("kind") == "grokbot":
-        return run_grokbot(args, config, profile)
+        bot = grokbot_name(profile, args.bot)
+        with conversation_lock(grokbot_state(profile, bot).name, "Grok Bot"):
+            return run_grokbot(args, config, profile)
     if profile.get("kind") == "muse":
-        return _sibling("muse").run(args, config, profile)
+        with conversation_lock("muse-window", "Muse"):
+            return _sibling("muse").run(args, config, profile)
     if args.bot:
         raise WindError("--bot is only available for Grok Bot")
     if not (args.review or args.work):
