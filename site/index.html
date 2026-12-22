@@ -4,228 +4,309 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow, noarchive">
-<title>Second Wind, private preview</title>
+<meta name="color-scheme" content="light dark">
+<meta name="description" content="Choose your editor and first Second Wind account. Preview a review or check an existing installation.">
+<title>Second Wind 2.0 · Setup guide</title>
 <style>
   :root {
-    --bg: #fbfaf8;
-    --panel: #ffffff;
-    --ink: #1a1a19;
-    --ink-soft: #55534e;
-    --line: #e2ded7;
-    --accent: #b4471c;
-    --code-bg: #f3f0ea;
-    --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --bg:#fbfaf8; --panel:#fffefa; --ink:#252320; --soft:#645f58; --line:#ded9d1;
+    --accent:#a73e17; --wash:#f2ede6; --focus:#9e3916;
+    --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+    color-scheme:light dark;
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --bg: #141413;
-      --panel: #1c1c1a;
-      --ink: #f2f0ec;
-      --ink-soft: #a8a49c;
-      --line: #302f2c;
-      --accent: #f0956a;
-      --code-bg: #232320;
+      --bg:#171614; --panel:#201f1c; --ink:#f4f1eb; --soft:#beb8af; --line:#46413a;
+      --accent:#ffab84; --wash:#312b25; --focus:#ffb997;
     }
   }
-  * { box-sizing: border-box; }
-  html { -webkit-text-size-adjust: 100%; }
-  body {
-    margin: 0;
-    background: var(--bg);
-    color: var(--ink);
-    font-family: var(--font);
-    font-size: 15px;
-    line-height: 1.5;
-    min-height: 100vh;
-    display: flex;
+  * {box-sizing:border-box}
+  html {font:100%/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+        background:var(--bg);color:var(--ink);scrollbar-color:var(--soft) var(--wash)}
+  body {margin:0 auto;max-width:74rem;padding:0 clamp(1.15rem,5vw,4rem)}
+  main,section,div {min-width:0}
+  ::selection {background:#ffddba;color:#27190e}
+  a {text-underline-offset:.22em;color:var(--accent)}
+  a:hover {text-decoration-thickness:2px}
+  :focus-visible {outline:3px solid var(--focus);outline-offset:4px}
+  [hidden] {display:none!important}
+  h1,h2,p,pre,fieldset,legend,dl,dd {margin:0;padding:0}
+  h1,h2,summary {line-height:1.12;text-wrap:balance}
+  header,footer,.brand,.actions,.topline {display:flex;align-items:center;justify-content:space-between;gap:1rem}
+  header {padding:1.35rem 0;border-bottom:1px solid var(--line)}
+  .brand {justify-content:start;font-size:1.13rem;letter-spacing:-.025em;font-weight:660;gap:.7rem}
+  .brand svg {width:2.3rem;height:2.3rem}
+  .brand span {color:var(--soft);font-size:.86rem;font-weight:500;letter-spacing:0}
+  .links {display:flex;gap:1.35rem;font-size:.9rem;font-weight:550}
+  .links a {text-decoration:none;color:var(--soft)}
+  .links a:hover {color:var(--accent);text-decoration:underline}
+  .intro {padding:clamp(2.25rem,5vw,4rem) 0 2.1rem}
+  h1 {font-size:clamp(2.3rem,5.5vw,4.3rem);font-weight:640;letter-spacing:-.039em}
+  h1 em {color:var(--accent);font-style:normal}
+  .intro p {font-size:clamp(1.05rem,2vw,1.19rem);margin-top:1rem;max-width:64ch;color:var(--soft);text-wrap:pretty}
+  fieldset {border:0;min-width:0}
+  .choice {display:flex;gap:clamp(1rem,4vw,2.3rem);border-bottom:1px solid var(--line)}
+  .choice label {position:relative;cursor:pointer;display:flex;align-items:center;min-height:3.1rem;
+                 font-size:1rem;font-weight:590;padding:0 .1rem;color:var(--soft)}
+  .choice label:has(input:checked) {color:var(--accent);box-shadow:inset 0 -3px var(--accent)}
+  .choice label:hover {color:var(--ink)}
+  .hidden,.choice input {position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden;white-space:nowrap}
+  .choice label:has(input:focus-visible) {outline:3px solid var(--focus);outline-offset:4px}
+  .install {display:grid;grid-template-columns:minmax(15rem,.84fr) minmax(0,1.6fr);gap:clamp(1.8rem,5vw,4rem);
+            padding:1.9rem 0 2.6rem}
+  .options {display:grid;gap:1.35rem;align-content:start}
+  .options label {font-size:.94rem;font-weight:620;display:block;margin-bottom:.42rem}
+  .options p,.after,.hint,footer {color:var(--soft);font-size:.89rem;line-height:1.5}
+  .options p {margin-top:.4rem}
+  select {display:block;width:100%;min-height:2.9rem;padding:.52rem .7rem;border:1px solid var(--soft);
+          background:var(--panel);color:var(--ink);border-radius:.42rem;font:inherit;cursor:pointer}
+  select:hover {border-color:var(--accent)}
+  .terminal {background:#242320;color:#f9f5ec;border-radius:.75rem;overflow:hidden}
+  .topline {padding:.76rem 1.05rem;border-bottom:1px solid #494641;font-size:.94rem;color:#eee7da;font-weight:570}
+  button {display:inline-flex;align-items:center;justify-content:center;gap:.4rem;background:#fff5e9;color:#312319;
+          border:0;border-radius:.4rem;min-height:2.55rem;padding:.45rem .8rem;font:inherit;cursor:pointer;font-size:.86rem}
+  button:hover {background:#ffd8be}
+  button:focus-visible,pre:focus-visible {outline-color:#ffab84}
+  button svg {width:1.1rem;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linejoin:round}
+  code {font: .94em var(--mono);overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+  pre {padding:1.2rem 1.2rem 1.45rem;font: .925rem/1.86 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;
+       tab-size:2;min-height:12.5rem}
+  pre code {font:inherit}
+  .actions {padding:.75rem 1.2rem;background:#302e2a;color:#e0d8cd;font-size:.83rem}
+  .after {margin-top:.95rem;max-width:72ch}
+  .after strong {color:var(--ink)}
+  .reference {display:grid;grid-template-columns:1fr 2.05fr;gap:2rem;border-top:1px solid var(--line);padding:2rem 0 2.3rem}
+  h2 {font-size:1.45rem;letter-spacing:-.026em;font-weight:620}
+  dl {display:grid;grid-template-columns:auto 1fr;gap:.82rem 1.65rem;align-items:baseline}
+  dt code {font-size:.88rem;color:var(--accent);white-space:nowrap}
+  dd {font-size:.94rem;color:var(--soft)}
+  footer {border-top:1px solid var(--line);padding:1.35rem 0 2rem;flex-wrap:wrap}
+  .hint {margin-top:.8rem}
+  @media (max-width:50rem) {
+    .install,.reference {grid-template-columns:1fr;gap:1.55rem}
+    .options {grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:1.15rem}
+    .intro {padding-bottom:1.1rem}
+    pre {min-height:0}
   }
-  main {
-    width: 100%;
-    max-width: 1060px;
-    margin: auto;
-    padding: 26px 20px 22px;
-  }
-  h1, h2, h3 { margin: 0; font-weight: 600; letter-spacing: -0.01em; }
-  h1 { font-size: 26px; font-weight: 650; letter-spacing: -0.02em; }
-  h2 { font-size: 15px; }
-  h3 { font-size: 14px; }
-  h3.claim { font-size: 15px; }
-  p { margin: 0; }
-  .lead { font-size: 16px; max-width: 58ch; margin-top: 6px; }
-  .soft { color: var(--ink-soft); }
-  .eyebrow {
-    font-size: 10.5px;
-    text-transform: uppercase;
-    letter-spacing: 0.11em;
-    color: var(--accent);
-    font-weight: 600;
-    margin-bottom: 10px;
-  }
-  header { padding-bottom: 14px; }
-  header .tag {
-    font-size: 11px;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-    color: var(--ink-soft);
-    border: 1px solid var(--line);
-    border-radius: 999px;
-    padding: 3px 9px;
-    margin-left: 10px;
-    vertical-align: 3px;
-    font-weight: 500;
-  }
-  section { padding: 12px 0; border-top: 1px solid var(--line); }
-  .grid { display: grid; gap: 16px; }
-  .card {
-    background: var(--panel);
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    padding: 13px 14px;
-  }
-  .card p { margin-top: 5px; color: var(--ink-soft); font-size: 13.5px; }
-  ol.steps { margin: 0; padding: 0; }
-  ol.steps li { list-style: none; display: flex; gap: 9px; align-items: baseline; font-size: 13.5px; }
-  .num {
-    font-family: var(--mono);
-    font-size: 11px;
-    color: var(--accent);
-    border: 1px solid var(--line);
-    border-radius: 4px;
-    padding: 1px 5px;
-    flex: none;
-  }
-  .stats { display: grid; gap: 14px; }
-  .stat .figure { font-size: 24px; font-weight: 600; font-family: var(--mono); letter-spacing: -0.03em; }
-  .stat .caption { font-size: 12.5px; color: var(--ink-soft); margin-top: 2px; }
-  ul.plain { margin: 0; padding: 0; display: grid; gap: 9px; }
-  ul.plain li { list-style: none; font-size: 13.5px; }
-  ul.plain strong { font-weight: 600; }
-  ul.plain span { color: var(--ink-soft); }
-  pre {
-    margin: 0;
-    background: var(--code-bg);
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    padding: 11px 12px;
-    overflow-x: auto;
-    font-family: var(--mono);
-    font-size: 12.5px;
-    line-height: 1.6;
-    color: var(--ink);
-  }
-  code { font-family: var(--mono); }
-  footer {
-    border-top: 1px solid var(--line);
-    padding-top: 12px;
-    font-size: 12px;
-    color: var(--ink-soft);
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px 18px;
-    justify-content: space-between;
-  }
-  @media (min-width: 720px) {
-    .grid.two { grid-template-columns: 1fr 1fr; gap: 26px; }
-    .grid.three { grid-template-columns: repeat(3, 1fr); }
-    .stats { grid-template-columns: repeat(5, 1fr); }
-    ol.steps { grid-template-columns: repeat(4, 1fr); }
-    .install { grid-template-columns: 1.1fr 1fr; align-items: start; gap: 26px; }
-  }
-  @media (min-width: 1000px) {
-    body { font-size: 15px; }
-    main { padding: 22px 28px; }
-    h1 { font-size: 30px; }
+  @media (max-width:34rem) {
+    header {padding:1rem 0}
+    .links a:first-child {display:none}
+    .brand {font-size:1.02rem;gap:.5rem}
+    .intro {padding-top:1.9rem}
+    .intro p {line-height:1.45}
+    .choice label {font-size:.94rem}
+    .install {padding:1.35rem 0 1.8rem}
+    .topline {padding:.62rem .86rem;font-size:.89rem;gap:.55rem}
+    .topline button {white-space:nowrap;font-size:.83rem;min-height:2.75rem;padding:.45rem .62rem}
+    pre,.actions {padding:.94rem;font-size:.82rem}
+    dl {grid-template-columns:1fr;gap:.25rem}
+    dd+dt {margin-top:.8rem}
+    .reference {padding:1.65rem 0}
   }
 </style>
 </head>
 <body>
+<header>
+  <div class="brand">
+    <svg aria-hidden="true" viewBox="0 0 64 64">
+      <rect width="64" height="64" rx="14" fill="#ad4019"/>
+      <g fill="none" stroke="#fff7e9" stroke-width="4.8" stroke-linecap="round">
+        <path d="M15 24h16a6.5 6.5 0 1 0-6-9"/>
+        <path d="M10 33h35a7.5 7.5 0 1 0-1-14.9"/>
+        <path d="M19 42h17a6 6 0 1 1-5.7 8"/>
+      </g>
+    </svg>
+    Second Wind <span>2.0</span>
+  </div>
+  <nav aria-label="Resources" class="links">
+    <a href="#commands">Commands</a>
+    <a href="https://github.com/bilalhassam-cr/second-wind">GitHub</a>
+  </nav>
+</header>
 <main>
-
-  <header>
-    <h1 aria-label="Second Wind, private preview">Second Wind<span class="tag" aria-hidden="true">private preview</span></h1>
-    <p class="lead">Your other AI subscriptions, within reach. One skill for Claude Code and Codex that hands work to Claude, Codex, Grok, Cursor, Gemini and Grok Bot, with shared accounts and history.</p>
-  </header>
-
-  <section>
-    <div class="grid two">
-      <div>
-        <h2 class="eyebrow">Independence</h2>
-        <h3 class="claim">A reviewer that watched you build it is not a reviewer.</h3>
-        <p class="soft" style="margin-top:6px">A second Claude account, or Codex, arrives with none of your context. That is what you want when the work needs challenging rather than confirming.</p>
+  <div class="intro">
+    <h1><span id="headline">Get a</span> <em id="accent">second opinion.</em></h1>
+    <p id="intro">Ask another AI account to review a change from Codex or Claude Code.
+       Choose where to install the skill and which account to try first.</p>
+  </div>
+  <section aria-label="Set up Second Wind">
+    <fieldset class="choice" id="choice" hidden>
+      <legend class="hidden">Installation type</legend>
+      <label><input type="radio" name="path" value="new" checked>First installation</label>
+      <label><input type="radio" name="path" value="upgrade">Upgrade to 2.0</label>
+    </fieldset>
+    <div class="install">
+      <div class="options">
+        <div id="host-choice" hidden>
+          <label for="host">Install the skill in</label>
+          <select id="host">
+            <option value="codex">Codex</option>
+            <option value="claude">Claude Code</option>
+            <option value="both">Both apps</option>
+          </select>
+          <p id="restart">Restart Codex and select Second Wind.</p>
+        </div>
+        <div id="client-choice" hidden>
+          <label for="client">First account to connect</label>
+          <select id="client">
+            <option value="codex">Codex</option>
+            <option value="claude">Claude Code</option>
+            <option value="antigravity">Antigravity (Gemini)</option>
+            <option value="grok">Grok CLI</option>
+            <option value="cursor">Cursor Agent</option>
+            <option value="muse">Muse on Mac</option>
+            <option value="grokbot">Grok Bot draft</option>
+          </select>
+          <p id="client-info">Sign in to the Codex CLI with ChatGPT first.</p>
+        </div>
+        <div id="requirements">
+          <strong>Before you start</strong>
+          <p id="needs">Use Git, Python 3.9 or later and a signed-in client on macOS or Linux.</p>
+        </div>
+        <noscript><p>Run these commands to install for Codex.
+          <a href="https://github.com/bilalhassam-cr/second-wind#already-using-second-wind">Existing installation?</a></p></noscript>
       </div>
       <div>
-        <h2 class="eyebrow">Headroom</h2>
-        <h3 class="claim">Every subscription has its own usage window.</h3>
-        <p class="soft" style="margin-top:6px">When your main account gets close to its limit, the heavy work moves to another account you already pay for and you carry on.</p>
+        <div class="terminal">
+          <div class="topline">
+            <span id="action">Install and preview</span>
+            <button type="button" id="copy" hidden>
+              <svg aria-hidden="true" viewBox="0 0 20 20">
+                <rect x="7" y="6" width="10" height="12" rx="2"/><path d="M12 4V3a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h1"/>
+              </svg>
+              <span id="copy-label">Copy commands</span>
+            </button>
+          </div>
+          <pre aria-labelledby="action"><code id="steps">git clone https://github.com/bilalhassam-cr/second-wind.git &amp;&amp;
+cd second-wind &amp;&amp;
+./install.sh --codex &amp;&amp;
+./wind init codex &amp;&amp;
+./wind status codex &amp;&amp;
+./wind run codex --review --dry-run</code></pre>
+          <div class="actions" role="status" id="feedback">Preview only. No task is sent.</div>
+        </div>
+        <div class="after" aria-live="polite">
+          <strong id="then">Check the preview.</strong>
+          <span id="next">Confirm the account and workspace before you send a real prompt.</span>
+        </div>
       </div>
     </div>
   </section>
-
-  <section>
-    <h2 class="eyebrow">Three levels, chosen at setup</h2>
-    <div class="grid three">
-      <div class="card">
-        <h3>Reviewer</h3>
-        <p>Read-only second opinions. Nothing in your session changes and no hooks are installed.</p>
-      </div>
-      <div class="card">
-        <h3>Worker</h3>
-        <p>Full read and write handover when you ask for it. The worker does the job in the current directory.</p>
-      </div>
-      <div class="card">
-        <h3>Relief</h3>
-        <p>Worker, plus automatic handover when the main account nears its limit. It waits for a task boundary and tells you.</p>
-      </div>
+  <section class="reference" id="commands">
+    <div>
+      <h2>Once you’re set up</h2>
+      <p class="hint">Run these from the checkout.</p>
+    </div>
+    <dl>
+      <dt><code>./wind start</code></dt>
+      <dd>See saved accounts, usage and unfinished deliveries offline.</dd>
+      <dt><code>./wind usage --refresh</code></dt>
+      <dd>Read available counters. Each percentage shows how much you’ve used.</dd>
+      <dt><code>./wind models</code></dt>
+      <dd>Compare account preferences and cached model lists.</dd>
+      <dt><code>./wind history 7</code></dt>
+      <dd>See replies, failures and median reply time over the past week.</dd>
+    </dl>
+  </section>
+  <section class="reference">
+    <h2>Before sending work</h2>
+    <div>
+      <p>Start with a review. Work mode can change files without another prompt.
+         Muse and Grok Bot receive review instructions and keep their own app permissions.</p>
+      <p class="hint">If a reply is pending, check the original conversation before doing anything else.
+         <a href="https://github.com/bilalhassam-cr/second-wind/blob/main/second-wind/references/assistants.md">Recover a reply</a></p>
     </div>
   </section>
-
-  <section>
-    <h2 class="eyebrow">How it works</h2>
-    <ol class="steps grid">
-      <li><span class="num">1</span><span>Write the brief for the worker in plain language.</span></li>
-      <li><span class="num">2</span><span>One runner sends it to the chosen client.</span></li>
-      <li><span class="num">3</span><span>The prompt, the reply and the outcome land in the ledger.</span></li>
-      <li><span class="num">4</span><span>Any handover announces which account did the work.</span></li>
-    </ol>
-  </section>
-
-  <section>
-    <h2 class="eyebrow">From the author's own ledger, 30 Aug to 2 Sep 2026</h2>
-    <div class="stats">
-      <div class="stat"><div class="figure">68</div><div class="caption">delegated calls</div></div>
-      <div class="stat"><div class="figure">47 / 21</div><div class="caption">to Codex, to a second Claude account</div></div>
-      <div class="stat"><div class="figure">702</div><div class="caption">minutes of work moved off the main account</div></div>
-      <div class="stat"><div class="figure">6</div><div class="caption">failures, 5 of them timeouts</div></div>
-      <div class="stat"><div class="figure">11</div><div class="caption">projects</div></div>
-    </div>
-  </section>
-
-  <section>
-    <div class="grid install">
-      <div>
-        <h2 class="eyebrow">What it will not do</h2>
-        <ul class="plain">
-          <li><strong>No relay.</strong> <span>Official clients only, one sign-in per account, each subscription billed to itself.</span></li>
-          <li><strong>No token sharing.</strong> <span>Nothing here reads, copies or moves a credential.</span></li>
-          <li><strong>No silent rotation.</strong> <span>Handover happens at a task boundary and says so in the session.</span></li>
-        </ul>
-      </div>
-      <div>
-        <h2 class="eyebrow">Install</h2>
-        <pre>git clone https://github.com/bilalhassam-cr/second-wind second-wind
-cd second-wind
-./install.sh   # detect and choose your harness</pre>
-        <p class="soft" style="margin-top:9px;font-size:12.5px">Restart either harness, then ask it to <code>set up Second Wind</code>. Choose directly with <code>--claude</code>, <code>--codex</code> or <code>--both</code>. Needs Python 3.9 or newer and the official clients you choose. Claude’s optional UI integration also needs <code>jq</code>. Read your own plan's terms before you install it.</p>
-      </div>
-    </div>
-  </section>
-
-  <footer>
-    <span>Private preview.</span>
-    <span>Please do not share this link.</span>
-  </footer>
-
 </main>
+<footer>
+  <span>Private preview · No account data is read by this page.</span>
+  <a href="https://github.com/bilalhassam-cr/second-wind/blob/main/second-wind/references/getting-started.md">Full setup guide</a>
+</footer>
+<script>
+  const byId = id => document.getElementById(id)
+  const steps = byId("steps")
+  const feedback = byId("feedback")
+  const copy = byId("copy")
+  const scenarios = {
+    codex: "Sign in to the Codex CLI with ChatGPT first.",
+    claude: "Sign in to Claude Code with your Claude subscription first.",
+    antigravity: "Use a signed-in agy client or the Gemini app’s bundled CLI on Mac.",
+    grok: "Use a signed-in Grok CLI. Grok Bot has its own setup.",
+    cursor: "Sign in with the cursor-agent command first.",
+    muse: "Open a chat in the signed-in Muse app. The check needs macOS Accessibility.",
+    grokbot: "Prepare a private link for the primary bot. You choose when to send in the app."
+  }
+  const restart = {
+    codex: "Restart Codex and select Second Wind.",
+    claude: "Restart Claude Code and type /second-wind.",
+    both: "Restart both apps to load the same skill and accounts."
+  }
+  const host = byId("host")
+  const client = byId("client")
+  const intro = byId("intro").textContent
+  if (location.hash === "#upgrade") document.querySelector("input[value=upgrade]").checked = true
+  let note = ""
+  function update() {
+    const upgrade = document.querySelector("input[name=path]:checked").value === "upgrade"
+    byId("headline").textContent = upgrade ? "Keep your" : "Get a"
+    byId("accent").textContent = upgrade ? "current setup." : "second opinion."
+    byId("intro").textContent = upgrade
+      ? "Update the skill and its existing readers, then check your saved accounts. Your sign-ins, permissions and history stay in place."
+      : intro
+    const profile = client.value
+    const muse = profile === "muse", bot = profile === "grokbot"
+    const install = "./install.sh --" + host.value
+    const start = upgrade ? ["git pull --ff-only", install + " --dry-run", install, "./wind start", "./wind health --quick"]
+      : ["git clone https://github.com/bilalhassam-cr/second-wind.git", "cd second-wind", install]
+    const account = upgrade ? [] : muse ? ["./wind muse doctor"] : bot ?
+      ["printf '%s\\n' 'Review my plan.' | ./wind grokbot draft --primary --prompt-file -"] :
+      ["./wind init " + profile, "./wind status " + profile, "./wind run " + profile + " --review --dry-run"]
+    steps.textContent = start.concat(account).join(" &&\n")
+    byId("client-choice").hidden = upgrade
+    byId("client-info").textContent = scenarios[profile]
+    byId("restart").textContent = restart[host.value]
+    byId("needs").textContent = upgrade
+      ? "Open your clean Second Wind checkout on its tracked branch. Select your original installation target."
+      : "Use Git, Python 3.9 or later and a signed-in client on " + (muse ? "macOS." : "macOS or Linux.")
+    byId("action").textContent = upgrade ? "Update and check" : muse ? "Check Muse" : bot ? "Prepare a draft" : "Install and preview"
+    note = upgrade ? "Your existing account settings and history stay in place."
+      : bot ? "The printed link contains your text. Keep it private."
+      : "These commands install the skill. No task is sent."
+    byId("then").textContent = upgrade ? "Check the default mode." : muse ? "Look for AVAILABLE or READY."
+      : bot ? "Review the draft." : "Check the preview."
+    byId("next").textContent = upgrade
+      ? "If prompted to upgrade an older configuration, run ./wind upgrade-config --dry-run first. Check sign-ins with ./wind status."
+      : muse ? "Use muse setup with the exact assistant name to connect it. If blocked, use muse draft for a manual review."
+      : bot ? "Open the link in Grok Bot. Check the recipient and message before sending. Replies stay in the app."
+      : "Confirm the account. For a real task, use the installed launcher from your project and supply a prompt file."
+    byId("copy-label").textContent = "Copy commands"
+    feedback.textContent = note
+  }
+  for (const id of ["choice","host-choice","copy"]) byId(id).hidden = false
+  for (const item of [host, client, byId("choice")]) item.addEventListener("change", update)
+  byId("choice").addEventListener("change", () => {
+    if (location.protocol === "https:" || location.protocol === "http:") {
+      history.replaceState(null, "", document.querySelector("input[name=path]:checked").value === "upgrade" ? "#upgrade" : "#setup")
+    }
+  })
+  copy.addEventListener("click", async () => {
+    const text = steps.textContent
+    try {
+      await navigator.clipboard.writeText(text)
+      if (steps.textContent !== text) return
+      byId("copy-label").textContent = "Copied"
+      feedback.textContent = "Copied. Review the commands before running them in a terminal."
+    } catch {
+      if (steps.textContent !== text) return
+      const range = document.createRange()
+      range.selectNodeContents(steps)
+      const selection = window.getSelection()
+      selection.removeAllRanges()
+      selection.addRange(range)
+      feedback.textContent = "Commands selected. Use your usual copy shortcut."
+    }
+  })
+  update()
+</script>
 </body>
 </html>

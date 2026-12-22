@@ -1,1 +1,10 @@
-{ "name": "usage-panel", "version": "0.1.0", "description": "Second-wind usage pop-up: coloured bars per account, refresh and one-click routing", "types": "./types/index.d.ts" }
+{
+  "name": "usage-panel",
+  "version": "2.0.0",
+  "description": "Second Wind usage panel for Claude Code. Check each account's limits, reset times and sign-in status, or refresh the readings.",
+  "types": "./types/index.d.ts",
+  "author": {
+    "name": "Second Wind contributors"
+  },
+  "license": "MIT"
+}

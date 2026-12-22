@@ -1,4 +1,7 @@
 interface:
   display_name: "Second Wind"
-  short_description: "Check accounts or delegate a review or a task"
-  default_prompt: "Use $second-wind to show my available accounts and help me choose a review or work session."
+  short_description: "Check limits and hand a review or task to another account"
+  icon_small: "./assets/wind.svg"
+  icon_large: "./assets/wind.png"
+  brand_color: "#AD4019"
+  default_prompt: "Use $second-wind to show my accounts, check for pending replies and preview a review without sending anything."
