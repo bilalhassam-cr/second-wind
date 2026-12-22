@@ -1,23 +1,22 @@
 #!/usr/bin/env python3
-"""Check each account's model: still offered, the newest it has, and a
-thinking level the model takes.
+"""Check the selected model and thinking level against each account's list.
 
-  models.py --refresh [--force] [--only NAME ...] [--cwd DIR]
+  models.py --refresh [--force] [--only NAME ...] [--cwd DIR] [--probe-claude]
   models.py --print
   models.py --set NAME MODEL [--effort LEVEL]
 
 Every list comes from the vendor's own client, one account at a time, and is
 kept in SW_HOME/models-<name>.json:
 
-  Codex        the models_cache.json the client keeps in its own home (no run)
+  Codex        model/list via app-server on demand, local models_cache.json on the timer
   Antigravity  `agy models`
   Grok         `grok models`
   Cursor       `cursor-agent models`
-  Claude       no list command, so one tiny `claude -p` per alias (fable,
+  Claude       only with --probe-claude or models.probe_claude, one `claude -p` per alias (fable,
                opus, sonnet, haiku) and per exact model something here pins,
                at most once a day. The reply names the model that answered.
 
-Lists are read hourly, Claude daily. `--set` changes a model only in
+Lists are read hourly. Claude probes are off by default. `--set` changes a model only in
 Second Wind's own config, after a backup; a client's own settings file is
 named in the advice and never edited.
 
@@ -30,6 +29,7 @@ import concurrent.futures
 import json
 import os
 import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -43,7 +43,7 @@ LIST_TTL = 3600
 CLAUDE_TTL = 86400
 CLAUDE_ALIASES = ("fable", "opus", "sonnet", "haiku")
 CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
-EFFORT_SUFFIX = re.compile(r"^(?P<base>.+?)-(?P<effort>low|medium|high|xhigh|max)$")
+EFFORT_SUFFIX = re.compile(r"^(?P<base>.+?)-(?P<effort>none|low|medium|high|xhigh|max)$")
 # A failed read is only news once the last good list is this old.
 QUIET_FAILURE = {"claude": 3 * 86400}
 QUIET_FAILURE_DEFAULT = 86400
@@ -70,8 +70,8 @@ def accounts(cfg):
     named = cfg.get("accounts") or {}
     for name in sorted(named):
         profile = named[name]
-        if isinstance(profile, dict) and profile.get("kind") in READER_KINDS:
-            out.append((name, profile["kind"], profile))
+        if isinstance(profile, dict) and profile.get("kind", "claude") in READER_KINDS:
+            out.append((name, profile.get("kind", "claude"), profile))
     return out
 
 
@@ -240,15 +240,56 @@ def run(argv, env, cwd, timeout=90):
     return done.stdout
 
 
+def parse_codex_list(rows):
+    """Keep the per-account default and efforts, without internal metadata."""
+    models = []
+    default = None
+    for row in rows:
+        if not isinstance(row, dict) or row.get("hidden"):
+            continue
+        model_id = row.get("model") or row.get("id")
+        if not isinstance(model_id, str) or not model_id:
+            continue
+        efforts = [e["reasoningEffort"] for e in row.get("supportedReasoningEfforts") or []
+                   if isinstance(e, dict) and isinstance(e.get("reasoningEffort"), str)]
+        models.append({"id": model_id, "label": row.get("displayName") or model_id,
+                       "efforts": efforts or None, "default_effort": row.get("defaultReasoningEffort")})
+        if row.get("isDefault") is True:
+            default = model_id
+    if not models:
+        raise ValueError("Codex reported no visible models")
+    models.sort(key=lambda m: m["id"] != default)
+    return {"models": models, "top": models[0]["id"], "default": default, "source": "app-server"}
+
+
+def query_codex(name, profile, cfg, cwd):
+    import codex_client
+    home = codex_dir(name, profile, cfg)
+    if not os.path.isdir(home):
+        raise ValueError("Codex profile directory does not exist")
+    env = clean_env("codex", profile)
+    if os.path.realpath(home) != os.path.realpath(swlib.expand("~/.codex")):
+        env["CODEX_HOME"] = home
+    try:
+        with codex_client.connect("codex", env, cwd, timeout=18) as client:
+            account = client.account()
+            pin = profile.get("expected_email") or profile.get("account") or ""
+            if "@" in pin and pin.casefold() != (account.get("email") or "").casefold():
+                raise ValueError("Codex identity mismatch. Check status before refreshing models.")
+            return parse_codex_list(client.models())
+    except codex_client.Unavailable:
+        return read_codex(name, profile, cfg, cwd)
+
+
 def read_codex(name, profile, cfg, cwd):
     home = codex_dir(name, profile, cfg)
     with open(os.path.join(home, "models_cache.json")) as handle:
         data = json.load(handle)
-    result = parse_codex_cache(data)
+    result = dict(parse_codex_cache(data), source="local cache")
     if not result["models"]:
         raise ValueError("the Codex model list is empty")
     # The client writes this file when it fetches; it is as old as that.
-    fetched = iso_epoch(data.get("fetched_at"))
+    fetched = iso_epoch(data.get("fetched_at")) or int(os.stat(os.path.join(home, "models_cache.json")).st_mtime)
     if fetched:
         result["fetched_at"] = fetched
     return result
@@ -312,23 +353,14 @@ def claude_version(model_id):
     return match.group("family"), (int(match.group("major")), int(match.group("minor") or 0))
 
 
-def next_versions(model_id):
-    """The ids a release after this one would have. An alias resolves inside
-    the client, and a client released before a model keeps pointing at the
-    one before it, so the newest model is found by asking for it."""
-    parsed = claude_version(model_id)
-    if not parsed:
-        return []
-    family, (major, minor) = parsed
-    return ["claude-%s-%d-%d" % (family, major, minor + 1)]
-
-
 def known_claude_ids(cfg):
-    ids = set(entry.split("/")[0] for entry in swlib.PICKER_MODELS.get("secondary", ()))
+    ids = set()
     for name, kind, profile in accounts(cfg):
         if kind != "claude":
             continue
         for use in in_use(name, kind, profile, cfg, {}):
+            if use["source"] == "picker" and use["where"].startswith("the /second-wind"):
+                continue
             if use.get("model") and use["model"] not in CLAUDE_ALIASES:
                 ids.add(use["model"])
     return sorted(i for i in ids if claude_version(i))
@@ -365,17 +397,11 @@ def read_claude(name, profile, cfg, cwd):
     if not answers:
         raise ValueError("no Claude model answered: %s" % "; ".join(
             "%s: %s" % (ask or "default", err) for ask, err in sorted(errors.items())))
-    asked = set(answers) | set(errors)
-    ahead = sorted({nxt for model_id in answers.values() for nxt in next_versions(model_id)
-                    if nxt not in asked})
-    more, more_errors = _probe_all(binary, env, cwd, ahead)
-    answers.update(more)
-    errors.update(more_errors)
     aliases = {alias: answers[alias] for alias in CLAUDE_ALIASES if alias in answers}
     # An exact id is offered when the model that answered is that id.
     pins = {ask: {"ok": answers.get(ask) == ask, "answered": answers.get(ask),
                   "error": errors.get(ask)}
-            for ask in sorted(set(exact) | set(ahead) | proven)}
+            for ask in sorted(set(exact) | proven)}
     offered_ids = set(aliases.values()) | {ask for ask, pin in pins.items() if pin["ok"]}
     if answers.get(""):
         offered_ids.add(answers[""])
@@ -408,19 +434,24 @@ def due(name, kind, now, force):
     return now - last >= (CLAUDE_TTL if kind == "claude" else LIST_TTL)
 
 
-def refresh_one(name, kind, profile, cfg, cwd, now=None):
+def refresh_one(name, kind, profile, cfg, cwd, now=None, live_codex=False):
     now = time.time() if now is None else now
     previous = load(name)
     record = {"name": name, "kind": kind, "checked_at": int(now)}
     try:
-        result = READERS[kind](name, profile, cfg, cwd)
+        read = query_codex if kind == "codex" and live_codex else READERS[kind]
+        result = read(name, profile, cfg, cwd)
+        if (kind == "codex" and previous.get("source") == "app-server" and not live_codex
+                and (result.get("fetched_at") or 0) <= (previous.get("fetched_at") or 0)):
+            # A timer must not replace a direct query with an older file.
+            result = dict(previous, checked_at=int(now))
         record.update(result)
         record["fetched_at"] = int(result.get("fetched_at") or now)
         record["error"] = None
     except Exception as exc:
         # Keep the last good list: a failed read says nothing about the models.
         for key in ("models", "top", "top_family", "default", "aliases", "newest", "pins",
-                    "alias_errors", "fetched_at"):
+                    "alias_errors", "fetched_at", "source"):
             if key in previous:
                 record[key] = previous[key]
         record["error"] = swlib.scrub(str(exc))[:300] or exc.__class__.__name__
@@ -452,23 +483,26 @@ class Lock(object):
             self.handle.close()
 
 
-def refresh(cfg, only=None, force=False, cwd=None, now=None):
+def refresh(cfg, only=None, force=False, cwd=None, now=None, probe_claude=False, live_codex=False):
     with Lock(wait=False) as held:
         if not held:
             return {}
-        return _refresh(cfg, only, force, cwd, now)
+        return _refresh(cfg, only, force, cwd, now, probe_claude, live_codex)
 
 
-def _refresh(cfg, only=None, force=False, cwd=None, now=None):
+def _refresh(cfg, only=None, force=False, cwd=None, now=None, probe_claude=False, live_codex=False):
     now = time.time() if now is None else now
     cwd = cwd or swlib.expand((cfg.get("refresh") or {}).get("workdir") or "") or swlib.sw_home()
+    settings = cfg.get("models") or {}
+    allow_probes = probe_claude or (isinstance(settings, dict) and settings.get("probe_claude") is True)
     jobs = [(name, kind, profile) for name, kind, profile in accounts(cfg)
+            if (kind != "claude" or allow_probes)
             if (not only or name in only) and kind in READERS and due(name, kind, now, force)]
     results = {}
     if not jobs:
         return results
-    with concurrent.futures.ThreadPoolExecutor(max_workers=len(jobs)) as pool:
-        futures = {pool.submit(refresh_one, name, kind, profile, cfg, cwd, now): name
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(len(jobs), 4)) as pool:
+        futures = {pool.submit(refresh_one, name, kind, profile, cfg, cwd, now, live_codex): name
                    for name, kind, profile in jobs}
         for future in concurrent.futures.as_completed(futures):
             try:
@@ -485,8 +519,8 @@ def _toml_value(text, key):
     """A top-level string key. Everything after the first [table] header
     belongs to a table: an MCP server's env can have a key called model."""
     top = re.split(r"^\s*\[", text or "", maxsplit=1, flags=re.M)[0]
-    match = re.search(r'^\s*%s\s*=\s*"([^"]+)"' % re.escape(key), top, re.M)
-    return match.group(1) if match else None
+    match = re.search(r"""^\s*%s\s*=\s*(["'])([^"'\r\n]+)\1""" % re.escape(key), top, re.M)
+    return match.group(2) if match else None
 
 
 def in_use(name, kind, profile, cfg, data):
@@ -517,11 +551,23 @@ def in_use(name, kind, profile, cfg, data):
                 settings = json.load(handle)
         except Exception:
             settings = {}
+        if not isinstance(settings, dict):
+            settings = {}
         model, effort = settings.get("model"), settings.get("effortLevel")
         if isinstance(model, str) and model or isinstance(effort, str) and effort:
             uses.append({"model": model or None, "effort": effort or None, "source": "client",
                          "where": swlib.tilde(os.path.join(folder, "settings.json")),
                          "ours": False})
+    if len(uses) == 2:
+        # A Second Wind pin overrides only that field. Do not flag a client
+        # setting which never runs, or overlook a level inherited from it.
+        local, client = uses
+        if local.get("model"):
+            client["model"] = None
+        if local.get("effort"):
+            client["effort"] = None
+        if not (client["model"] or client["effort"]):
+            uses.pop()
     if name in swlib.WORKER_ROLES:
         configured = ((cfg.get("picker") or {}).get("models") or {}).get(name)
         own = isinstance(configured, list) and bool(configured)
@@ -539,9 +585,40 @@ def in_use(name, kind, profile, cfg, data):
 
 def model_entry(data, model_id):
     for model in data.get("models") or []:
-        if model.get("id") == model_id:
+        if isinstance(model, dict) and model.get("id") == model_id:
             return model
     return None
+
+
+def effective(name, kind, profile, cfg, data):
+    uses = [u for u in in_use(name, kind, profile, cfg, data) if u["source"] != "picker"]
+    model = next((u["model"] for u in uses if u["model"]), None) or data.get("default")
+    effort = next((u["effort"] for u in uses if u["effort"]), None)
+    where = " + ".join(u["where"] for u in uses) or "the client's own default"
+    return model, effort, where
+
+
+def validate_effort(kind, model, effort, data):
+    if not effort:
+        return
+    if kind == "cursor":
+        raise ValueError("Cursor does not support --effort. Use a parameterised --model.")
+    if not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", effort):
+        raise ValueError("invalid effort level")
+    levels = efforts_for(kind, data, model)
+    if kind == "antigravity" and effort == "none":
+        return
+    if levels and effort not in levels:
+        raise ValueError("%s does not take thinking level %s. Choose %s." % (
+            model or kind, effort, ", ".join(levels)))
+    if not levels:
+        known = {
+            "codex": ("minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"),
+            "antigravity": ("low", "medium", "high", "xhigh", "max"),
+            "grok": ("low", "medium", "high", "xhigh", "max", "ultra"),
+        }
+        if kind in known and effort not in known[kind]:
+            raise ValueError("Unsupported thinking level %s for %s" % (effort, kind))
 
 
 def efforts_for(kind, data, model_id):
@@ -596,10 +673,8 @@ def newer(kind, data, model_id):
             return None
         candidate = "%s-%s" % (top, effort) if effort else top
         return candidate if model_entry(data, candidate) else data.get("top")
-    if kind == "cursor":
-        return None
-    top = data.get("top")
-    return top if top and top != model_id else None
+    # Ordering or a different account default does not establish a release date.
+    return None
 
 
 def replacement(kind, data, model_id, effort):
@@ -623,7 +698,7 @@ def set_command(name, model, effort=None):
     parts = ['python3 "%s"' % path, "--set", name, model]
     if effort:
         parts += ["--effort", effort]
-    return " ".join(parts)
+    return " ".join([parts[0]] + [shlex.quote(part) for part in parts[1:]])
 
 
 def findings(cfg, now=None, fix="fix", note="note"):
@@ -642,7 +717,8 @@ def findings(cfg, now=None, fix="fix", note="note"):
                             "what": "Its model list could not be read%s: %s" % (
                                 " since %s" % time.strftime("%-d %b", time.localtime(good))
                                 if good else "", data["error"]),
-                            "fix": "It is retried every %s." % ("day" if kind == "claude" else "hour")})
+                            "fix": ("Use models --refresh --probe-claude to send test prompts."
+                                    if kind == "claude" else "It is retried every hour.")})
         if not data.get("models"):
             continue
         seen = set()
@@ -661,7 +737,8 @@ def findings(cfg, now=None, fix="fix", note="note"):
                             "what": "Codex last fetched its model list on %s, so a newer or "
                                     "retired model would not show." % time.strftime(
                                         "%-d %b", time.localtime(fetched)),
-                            "fix": "Run any job on it, or open Codex on this account once."})
+                            "fix": "Run second-wind models %s --refresh." % name})
+                continue
         for use in uses:
             model, effort = use.get("model"), use.get("effort")
             key = (model, effort, use["source"])
@@ -678,7 +755,7 @@ def findings(cfg, now=None, fix="fix", note="note"):
                 item = {"level": fix, "code": "model-gone", "who": who,
                         "what": "%s is no longer offered to this account (set in %s)."
                                 % (model, use["where"]),
-                        "fix": ("Switch to %s, the newest it offers." % swap if use["ours"] and swap
+                        "fix": ("Switch to %s from this account's list." % swap if use["ours"] and swap
                                 else "Change it in %s%s." % (use["where"],
                                                              " to %s" % swap if swap else ""))}
                 if use["ours"] and swap:
@@ -687,7 +764,7 @@ def findings(cfg, now=None, fix="fix", note="note"):
                 out.append(item)
                 continue
             levels = efforts_for(kind, data, model or running)
-            if effort and levels and effort not in levels:
+            if effort and levels and effort not in levels and not (kind == "antigravity" and effort == "none"):
                 level = "high" if "high" in levels else levels[-1]
                 item = {"level": fix, "code": "effort-unsupported", "who": who,
                         "what": "Thinking level %s is not one %s takes (set in %s). It "
@@ -702,8 +779,8 @@ def findings(cfg, now=None, fix="fix", note="note"):
             better = newer(kind, data, model) if use["source"] != "picker" else None
             if better and is_offered:
                 item = {"level": note, "code": "model-newer", "who": who,
-                        "what": "Runs %s; the newest it offers is %s (set in %s)."
-                                % (model, better, use["where"]),
+                        "what": "Runs %s (set in %s). This account also offers %s."
+                                % (model, use["where"], better),
                         "fix": ("Switch to it, or keep %s." % model if use["ours"]
                                 else "Change it in %s, or keep %s." % (use["where"], model))}
                 if use["ours"]:
@@ -722,15 +799,8 @@ def summary_rows(cfg):
         if kind not in READERS:
             continue
         data = load(name)
-        uses = [u for u in in_use(name, kind, profile, cfg, data) if u["source"] != "picker"]
-        if uses:
-            model = uses[0].get("model") or data.get("default") or data.get("top") or "default"
-            effort = uses[0].get("effort")
-            where = uses[0]["where"]
-        else:
-            model = data.get("default") or data.get("top") or "client default"
-            effort = None
-            where = "the client's own default"
+        model, effort, where = effective(name, kind, profile, cfg, data)
+        model = model or "client default"
         entry = model_entry(data, model) or {}
         rows.append({"account": label(name, profile), "name": name, "kind": kind,
                      "model": model,
@@ -751,7 +821,7 @@ def print_report(cfg):
         lines.append("%s (%s, %d models, checked %s)" % (row["account"], row["kind"], row["count"], when))
         lines.append("  runs:    %s%s  [%s]" % (row["model"], ", %s" % row["effort"] if row["effort"] else "",
                                                 row["where"]))
-        lines.append("  newest:  %s" % (row["newest"] or "not listed"))
+        lines.append("  first:   %s" % (row["newest"] or "not listed"))
         lines.append("  levels:  %s" % (", ".join(row["levels"]) if row["levels"] else
                                         "not listed by the client"))
         if row["aliases"]:
@@ -776,10 +846,14 @@ def _set_model(cfg_path, name, model, effort=None):
     data = load(name)
     if data.get("models") and offered(kind, data, model) is False:
         raise SystemExit("models.py: %s is not on %s's list" % (model, name))
-    levels = efforts_for(kind, data, model) if data.get("models") else None
-    if effort and levels and effort not in levels:
-        raise SystemExit("models.py: %s does not take thinking level %s" % (model, effort))
     target = cfg["accounts"][name] if name in (cfg.get("accounts") or {}) else cfg[name]
+    if not model.strip() or model.startswith("-") or any(c.isspace() for c in model):
+        raise SystemExit("models.py: invalid model id")
+    effective_effort = effort or effective(name, kind, target, cfg, data)[1]
+    try:
+        validate_effort(kind, model, effective_effort, data)
+    except ValueError as exc:
+        raise SystemExit("models.py: %s Supply a compatible --effort." % exc) from None
     swlib.backup_once(cfg_path)
     target["model"] = model
     if effort:
@@ -792,6 +866,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--refresh", action="store_true", help="read the lists that are due")
     ap.add_argument("--force", action="store_true", help="read every list now")
+    ap.add_argument("--probe-claude", action="store_true", help="allow short Claude prompts using plan allowance")
     ap.add_argument("--only", nargs="+", help="only these accounts")
     ap.add_argument("--cwd", help="the folder the clients run in")
     ap.add_argument("--print", dest="show", action="store_true", help="print each account's model")
@@ -805,7 +880,8 @@ def main(argv=None):
         print(set_model(swlib.config_path(), a.set[0], a.set[1], a.effort))
         return 0
     if a.refresh or a.force:
-        for name, record in sorted(refresh(cfg, only=a.only, force=a.force, cwd=a.cwd).items()):
+        for name, record in sorted(refresh(cfg, only=a.only, force=a.force, cwd=a.cwd,
+                                           probe_claude=a.probe_claude, live_codex=a.force).items()):
             print("%s %s" % (name, "FAILED: %s" % record["error"] if record.get("error")
                              else "OK %d models" % len(record.get("models") or [])))
     if a.show or not (a.refresh or a.force):

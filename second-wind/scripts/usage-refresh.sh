@@ -181,7 +181,7 @@ case " $only " in
     pids="$pids $!" ;;
 esac
 # Each account's model list: the Codex ones are files the client keeps, the
-# others are a list command, Claude's a tiny request per alias once a day.
+# others are a list command. Claude prompts require explicit opt-in.
 # models.py skips any list read within its own interval.
 case " $only " in
   "  "|*" models "*)

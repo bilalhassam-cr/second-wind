@@ -89,12 +89,19 @@ def load_config() -> dict[str, Any]:
 
 
 def normalise_config(data: dict[str, Any]) -> dict[str, Any]:
-    if not isinstance(data, dict) or data.get("version") not in (1, 4):
+    if not isinstance(data, dict) or type(data.get("version")) is not int or data.get("version") not in (1, 4):
         raise WindError("unsupported configuration; expected Second Wind version 4")
+    for key in ("log", "defaults", "refresh", "picker", "thresholds", "accounts", "aliases", "models"):
+        if key in data and not isinstance(data[key], dict):
+            raise WindError(f"{key} must be an object")
+    if "timeout_seconds" in data and (type(data["timeout_seconds"]) is not int or data["timeout_seconds"] <= 0):
+        raise WindError("timeout_seconds must be a positive number of seconds")
     config = dict(data)
     accounts = {}
     if data["version"] == 4:
         for role in ROLE_NAMES:
+            if role in data and not isinstance(data[role], dict):
+                raise WindError(f"{role} must be an object")
             entry = data.get(role) or {}
             if not entry or (role != "primary" and entry.get("enabled") is not True):
                 continue
@@ -103,13 +110,14 @@ def normalise_config(data: dict[str, Any]) -> dict[str, Any]:
             profile["kind"] = "claude" if role in ("primary", "secondary") else "codex" if role.startswith("codex") else role
             if profile["kind"] in ("claude", "codex"):
                 profile.setdefault("config_dir", "~/.claude" if profile["kind"] == "claude" else "~/.codex")
-            if "@" in str(entry.get("account", "")):
+            if isinstance(entry.get("account"), str) and "@" in entry["account"]:
                 profile["expected_email"] = entry["account"]
             accounts[role] = profile
     extra = data.get("accounts", {})
-    if not isinstance(extra, dict):
-        raise WindError("accounts must be an object")
     for name, profile in extra.items():
+        if not isinstance(profile, dict):
+            raise WindError(f"account {name!r} must be an object")
+        validate_name(name)
         if name in accounts:
             raise WindError(f"account {name} duplicates a configured role")
         accounts[name] = profile
@@ -120,15 +128,24 @@ def normalise_config(data: dict[str, Any]) -> dict[str, Any]:
             raise WindError(f"log.{key} must be an integer of at least {minimum}")
     config["accounts"] = accounts
     config["aliases"] = data.get("aliases", {})
-    if not isinstance(config["aliases"], dict):
-        raise WindError("aliases must be an object")
+    for alias, target in config["aliases"].items():
+        validate_name(alias)
+        validate_name(target)
+        if alias in accounts and alias != target:
+            raise WindError(f"alias {alias!r} hides a configured account")
     config["log_dir"] = (data.get("log") or {}).get("dir") or data.get("log_dir") or str(home_dir() / "log")
+    if not isinstance(config["log_dir"], str):
+        raise WindError("log.dir must be a path")
     return config
 
 
-def account(config: dict[str, Any], name: str) -> dict[str, Any]:
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", name):
+def validate_name(name):
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", name):
         raise WindError("account names must be 1-64 letters, numbers, hyphens or underscores")
+
+
+def account(config: dict[str, Any], name: str) -> dict[str, Any]:
+    validate_name(name)
     name = config.get("aliases", {}).get(name, name)
     value = config["accounts"].get(name)
     if not isinstance(value, dict):
@@ -141,8 +158,10 @@ def account(config: dict[str, Any], name: str) -> dict[str, Any]:
     for key in required:
         if not isinstance(value.get(key), str) or not value[key].strip():
             raise WindError(f"account {name!r} is missing {key}")
-    if kind == "codex" and not value.get("config_dir"):
+    if kind == "codex" and (not isinstance(value.get("config_dir"), str) or not value["config_dir"].strip()):
         raise WindError(f"account {name!r} needs its own config_dir")
+    if "expected_email" in value and not isinstance(value["expected_email"], str):
+        raise WindError(f"account {name!r} expected_email must be a string")
     if "model" in value and (not isinstance(value["model"], str) or not value["model"].strip()):
         raise WindError(f"account {name!r} model must be a non-empty string")
     if "effort" in value and (not isinstance(value["effort"], str) or not value["effort"].strip()):
@@ -202,14 +221,14 @@ def claude_binary() -> str:
     return value
 
 
-def auth_status(profile: dict[str, Any]) -> dict[str, Any]:
+def auth_status(profile: dict[str, Any], *, inspect=True) -> dict[str, Any]:
     kind = profile.get("kind", "claude")
     if kind == "grokbot":
         return grokbot_readiness(profile, grokbot_name(profile))
     if kind == "muse":
         return _sibling("muse").identity(profile)
     if kind != "claude":
-        return other_auth_status(profile, kind)
+        return other_auth_status(profile, kind, inspect=inspect)
     proc = subprocess.run(
         [claude_binary(), "auth", "status", "--json"],
         env=clean_env(profile),
@@ -290,22 +309,30 @@ def codex_identity(profile):
             "identity_verified": bool(actual and expected), "source": "app-server"}
 
 
-def other_auth_status(profile: dict[str, Any], kind: str) -> dict[str, Any]:
+def other_auth_status(profile: dict[str, Any], kind: str, *, inspect=True) -> dict[str, Any]:
     command = {"codex": ["login", "status"], "grok": ["models"], "cursor": ["status"],
                "antigravity": ["models"]}[kind]
-    proc = subprocess.run([client_binary(profile), *command], env=clean_env(profile),
+    client, env = client_binary(profile), clean_env(profile)
+    features = set()
+    if kind == "antigravity":
+        features = swlib.agy_features(client, env, check_login=True)
+        if "login-status" in features:
+            command = ["login", "--status"]
+    proc = subprocess.run([client, *command], env=env,
                           text=True, input="", capture_output=True, start_new_session=True,
                           timeout=60 if kind == "antigravity" else 30, check=False)
     output = proc.stdout + proc.stderr
     if proc.returncode or re.search(r"not (?:logged|signed) in|unauthenticated|login required|"
                                     r"please sign in|authentication required", output, re.I):
         raise WindError(f"{kind} authentication check failed: {output.strip()[:1000]}")
+    if "login-status" in features and not re.search(r"\b(?:signed|logged) in\b", output, re.I):
+        raise WindError("Antigravity did not confirm its sign-in. Check agy login --status.")
     if kind == "cursor" and profile.get("auth") == "api_key":
         if not os.environ.get("CURSOR_API_KEY"):
             raise WindError("Cursor is configured for API-key authentication but CURSOR_API_KEY is absent")
     if kind == "codex" and not re.search(r"logged in.*ChatGPT", output, re.I):
         raise WindError("Codex must report a ChatGPT sign-in, not API-key authentication")
-    if kind == "codex":
+    if kind == "codex" and (inspect or profile.get("expected_email")):
         result = codex_identity(profile)
         if result is not None:
             return result
@@ -318,7 +345,8 @@ def other_auth_status(profile: dict[str, Any], kind: str) -> dict[str, Any]:
         raise WindError(f"{kind} did not report an identity. Update the client and check status again.")
     # These clients do not always disclose their account. Do not invent proof.
     return {"email": actual or "not reported by client", "authMethod": kind,
-            "subscriptionType": "authenticated", "identity_verified": bool(actual and expected)}
+            "subscriptionType": "authenticated", "identity_verified": bool(actual and expected),
+            "features": features}
 
 
 def codex_review_overrides(profile: dict[str, Any], workspace: Path) -> list[str]:
@@ -335,7 +363,7 @@ def codex_review_overrides(profile: dict[str, Any], workspace: Path) -> list[str
         if proc.returncode or not isinstance(servers, list):
             raise ValueError
         flags = ["-c", "apps._default.enabled=false", "-c", "features.apps=false",
-                 "-c", "features.plugins=false"]
+                 "-c", "features.plugins=false", "-c", "features.hooks=false"]
         for server in servers:
             name = server["name"]
             if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", name):
@@ -698,6 +726,78 @@ def command_migrate(args: argparse.Namespace) -> int:
     return 0
 
 
+def read_prompt(path):
+    if not path:
+        raise WindError("Supply --prompt-file PATH or use --prompt-file - for standard input.")
+    if path == "-":
+        text = sys.stdin.read()
+    else:
+        source = Path(path).expanduser()
+        if not source.is_file():
+            raise WindError(f"prompt file does not exist: {source}")
+        text = source.read_text()
+    if not text.strip():
+        raise WindError("prompt file is empty")
+    return text
+
+
+def model_choice(profile, args):
+    """Validate against this profile's recent catalogue. No network or login."""
+    import models
+    kind = profile.get("kind", "claude")
+    name = profile["_role"]
+    model = args.model or profile.get("model")
+    effort = args.effort or profile.get("effort")
+    if model and (model.startswith("-") or any(ch.isspace() for ch in model)):
+        raise WindError("Invalid model id")
+    if kind in ("muse", "grokbot"):
+        if model or effort:
+            raise WindError(("Muse" if kind == "muse" else "Grok Bot") + " does not support --model or --effort")
+        return None, None, None, None
+    data = models.load(name)
+    cfg = swlib.load_config()
+    age = time.time() - (swlib.number(data.get("fetched_at")) or 0)
+    if kind == "codex" and (not data.get("models") or age > models.LIST_TTL):
+        try:
+            local = models.read_codex(name, profile, cfg, None)
+            if local["fetched_at"] > (swlib.number(data.get("fetched_at")) or 0):
+                data, age = local, time.time() - local["fetched_at"]
+        except (ValueError, OSError, KeyError, TypeError, AttributeError):
+            pass
+    current, level, _ = models.effective(name, kind, profile, cfg, data)
+    actual = model or current
+    recent = data if -60 <= age <= models.LIST_TTL and not data.get("error") else {}
+    if kind == "codex" and model and recent.get("source") == "app-server" and \
+            recent.get("models") and not models.model_entry(recent, model):
+        raise WindError(f"{model} is absent from {name}'s recent list. Run second-wind models {name} --refresh.")
+    models.validate_effort(kind, actual, effort or level, recent)
+    default_effort = (models.model_entry(data, actual) or {}).get("default_effort")
+    return model, effort, actual, effort or level or default_effort
+
+
+def preview_run(args, profile, config, workspace, mode, timeout, selected, level):
+    kind = profile.get("kind", "claude")
+    name = profile["_role"]
+    print(f"DRY RUN  {args.account} -> {name} ({kind}) · {mode} · {timeout}s")
+    if kind == "grokbot":
+        print(f"Bot  {grokbot_name(profile, args.bot)} · prompt only, no local files")
+    elif kind == "muse":
+        chat = "main chat" if args.main_chat else "new side chat"
+        print(f"Muse  {profile.get('assistant') or 'assistant unpinned'} · {chat}")
+    else:
+        print(f"Workspace  {workspace}")
+        print(f"Model  {selected or 'client default'} · effort {level or 'client default'}")
+    if kind in ("muse", "grokbot"):
+        print("The remote assistant follows instructions. Review has no local sandbox.")
+    elif mode == "work":
+        print("Work can modify files. " + ("Codex uses workspace-write." if kind == "codex" and
+              profile.get("full_access") is not True else "This account runs with elevated permissions."))
+    if name in ROLE_NAMES and config.get("version") == 4 and swlib.spent(name, cfg=config):
+        print("The last reading shows this account is out of allowance.")
+    print("Offline preview only. No sign-in checked, no prompt sent and no exchange written.")
+    return 0
+
+
 def command_run(args: argparse.Namespace) -> int:
     try:
         config = load_config()
@@ -715,6 +815,29 @@ def command_run(args: argparse.Namespace) -> int:
             raise WindError("resume requires a native session UUID") from None
     if getattr(args, "main_chat", False) and profile.get("kind") != "muse":
         raise WindError("--main-chat is only available for Muse")
+    kind = profile.get("kind", "claude")
+    if args.bot and kind != "grokbot":
+        raise WindError("--bot is only available for Grok Bot")
+    if not (args.review or args.work):
+        chosen = "review" if kind in ("muse", "grokbot") else (config.get("defaults") or {}).get("mode")
+        if chosen not in ("review", "work"):
+            if args.dry_run:
+                chosen = "review"
+            else:
+                raise WindError("run requires --review or --work")
+        setattr(args, chosen, True)
+    mode = "work" if args.work else "review"
+    workspace = Path(args.workspace).expanduser().resolve()
+    if not workspace.is_dir():
+        raise WindError(f"workspace is not a directory: {workspace}")
+    timeout = args.timeout if args.timeout is not None else config.get("timeout_seconds", 7200)
+    if timeout <= 0:
+        raise WindError("timeout must be a positive number of seconds")
+    model, effort, selected, level = model_choice(profile, args)
+    if args.dry_run:
+        return preview_run(args, profile, config, workspace, mode, timeout, selected, level)
+    if not args.prompt_file:
+        raise WindError("run requires --prompt-file PATH or --prompt-file -")
     if profile.get("kind") == "grokbot":
         bot = grokbot_name(profile, args.bot)
         with conversation_lock(grokbot_state(profile, bot).name, "Grok Bot"):
@@ -722,32 +845,11 @@ def command_run(args: argparse.Namespace) -> int:
     if profile.get("kind") == "muse":
         with conversation_lock("muse-window", "Muse"):
             return _sibling("muse").run(args, config, profile)
-    if args.bot:
-        raise WindError("--bot is only available for Grok Bot")
-    if not (args.review or args.work):
-        # The config's own default, as config.md has always said and run.sh
-        # has always done. Anything else there is an error, not a guess.
-        chosen = (config.get("defaults") or {}).get("mode")
-        if chosen not in ("review", "work"):
-            raise WindError("run requires --review or --work")
-        setattr(args, chosen, True)
-    status = auth_status(profile)
-    workspace = Path(args.workspace).expanduser().resolve()
-    prompt_path = Path(args.prompt_file).expanduser().resolve()
-    if not workspace.is_dir():
-        raise WindError(f"workspace is not a directory: {workspace}")
-    if not prompt_path.is_file():
-        raise WindError(f"prompt file does not exist: {prompt_path}")
-    prompt = prompt_path.read_text()
-    if not prompt.strip():
-        raise WindError("prompt file is empty")
-
-    mode = "work" if args.work else "review"
-    timeout = args.timeout if args.timeout is not None else int(config.get("timeout_seconds", 7200))
-    if timeout <= 0:
-        raise WindError("timeout must be a positive number of seconds")
-
-    kind = profile.get("kind", "claude")
+    prompt = read_prompt(args.prompt_file)
+    metadata = Path(args.session_result).expanduser() if args.session_result else None
+    if metadata and (os.path.lexists(metadata) or not metadata.parent.is_dir()):
+        raise WindError("--session-result needs a new file in an existing directory. Nothing sent.")
+    status = auth_status(profile, inspect=False)
     command = [client_binary(profile)]
     if kind == "claude":
         command += ["-p", "--add-dir", str(workspace)]
@@ -755,16 +857,17 @@ def command_run(args: argparse.Namespace) -> int:
             command += ["--permission-mode", "bypassPermissions"]
         else:
             command += ["--tools", "Read,Glob,Grep", "--settings", '{"disableAllHooks":true}',
-            "--disallowed-tools",
-            "Edit,Write,NotebookEdit,Bash,BashOutput,KillShell",
-            "--strict-mcp-config",
-            "--mcp-config",
-            '{"mcpServers":{}}',
-        ]
+                        "--disable-slash-commands", "--disallowed-tools",
+                        "Edit,Write,NotebookEdit,Bash,BashOutput,KillShell",
+                        "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}']
+            if not native:
+                command += ["--no-session-persistence"]
     elif kind == "codex":
         command += ["exec", "--skip-git-repo-check", "-C", str(workspace)]
         if mode == "review":
             command += ["-s", "read-only", *codex_review_overrides(profile, workspace)]
+            if not native:
+                command += ["--ephemeral"]
         elif profile.get("full_access") is True:
             command += ["--dangerously-bypass-approvals-and-sandbox"]
         else:
@@ -789,6 +892,8 @@ def command_run(args: argparse.Namespace) -> int:
         if mode == "review":
             # Headless review denies shell commands and a denial ends the turn
             # with no answer; Gemini Flash reaches for cat unless told not to.
+            if "disable-slash-commands" in status.get("features", ()):
+                command += ["--disable-slash-commands"]
             prompt = ("Terminal commands are blocked in this session and end it. "
                       "Read files only with your file-viewing tools.\n\n" + prompt)
     if mode == "review":
@@ -800,11 +905,8 @@ def command_run(args: argparse.Namespace) -> int:
         command += ["--output-format", "json"] if kind == "claude" else ["--json"]
         if getattr(args, "resume", None) and kind == "claude":
             command += ["--resume", args.resume]
-    model = args.model or profile.get("model")
     if model:
         command += ["--model", model]
-    # A thinking level saved with the account applies unless the call names one.
-    effort = args.effort or (profile.get("effort") if kind != "cursor" else None)
     if effort:
         if kind == "codex":
             command += ["-c", f'model_reasoning_effort="{effort}"']
@@ -889,14 +991,12 @@ def command_run(args: argparse.Namespace) -> int:
                 if returncode == 0 and not session_id:
                     returncode = 4
                     diagnostics += "\nClient returned no valid native session id\n"
-                if getattr(args, "session_result", None):
-                    metadata = Path(args.session_result).expanduser()
-                    with metadata.open("w") as handle:
-                        metadata.chmod(0o600)
-                        json.dump({"session_id": session_id, "account": args.account,
-                                   "workspace": str(workspace), "exit_code": returncode}, handle)
-            if kind == "codex" and (returncode == 0 or native):
-                output = final.read_text() if final.is_file() else ""
+            if kind == "codex":
+                # Event streams and startup banners can include tool output.
+                # The final-message file is the only source of the reply.
+                if returncode and output and OUT_OF_ALLOWANCE.search(output[-4000:]):
+                    diagnostics += "\nUsage limit reached.\n"
+                output = final.read_text(errors="replace") if final.is_file() else ""
             if kind == "grok" and returncode == 0:
                 try:
                     result = json.loads(output)
@@ -931,6 +1031,15 @@ def command_run(args: argparse.Namespace) -> int:
     if out_of_allowance:
         returncode = EXIT_OUT_OF_ALLOWANCE
     elapsed = time.monotonic() - started
+    if metadata:
+        try:
+            with metadata.open("x") as handle:
+                metadata.chmod(0o600)
+                json.dump({"session_id": session_id, "account": args.account,
+                           "workspace": str(workspace), "exit_code": returncode}, handle)
+        except OSError as exc:
+            returncode = returncode or 4
+            diagnostics += f"\nClient ran. Session metadata could not be saved ({exc}). Do not retry automatically.\n"
     record_exchange(
         path,
         name=args.account,
@@ -963,8 +1072,9 @@ def command_run(args: argparse.Namespace) -> int:
     if kind == "antigravity" and os.environ.get("SW_NO_REFRESH") != "1":
         reader = Path(__file__).with_name("antigravity-usage.py")
         with open(os.devnull, "w") as sink:
-            subprocess.Popen([sys.executable, str(reader), "--account", role],
-                             env=os.environ.copy(), stdin=subprocess.DEVNULL, stdout=sink, stderr=sink,
+            subprocess.Popen([sys.executable, str(reader), "--account", role, "--if-older",
+                              "0" if out_of_allowance else "5"],
+                             env=swlib.client_env(), stdin=subprocess.DEVNULL, stdout=sink, stderr=sink,
                              start_new_session=True)
     return returncode
 
@@ -1282,9 +1392,7 @@ def run_grokbot(args, config, profile):
             workspace = Path(args.workspace).expanduser().resolve()
             if not workspace.is_dir():
                 raise WindError("workspace is not a directory")
-            prompt = Path(args.prompt_file).expanduser().read_text()
-            if not prompt.strip():
-                raise WindError("prompt file is empty")
+            prompt = read_prompt(args.prompt_file)
             timeout = args.timeout if args.timeout is not None else int(config.get("timeout_seconds", 7200))
             if timeout <= 0:
                 raise WindError("timeout must be a positive number of seconds")
@@ -1576,8 +1684,75 @@ def _sibling(name: str):
     return __import__(name)
 
 
+def command_models(args):
+    """List, verify or explicitly change one account's model using its own client."""
+    import models
+    config = load_config()
+    raw = swlib.load_config()
+    selected = account(config, args.account)["_role"] if args.account else None
+    rows = [row for row in models.accounts(raw) if not selected or row[0] == selected]
+    names = [row[0] for row in rows]
+    if not names:
+        raise WindError("No model catalogue for this selection. Muse and Grok Bot manage their own models.")
+    if args.probe_claude and not args.refresh:
+        raise WindError("--probe-claude requires --refresh and spends Claude allowance")
+    if args.set and not selected:
+        raise WindError("Select an account before using --set MODEL")
+    if args.effort and not args.set:
+        raise WindError("Use --effort with --set MODEL")
+    updates = {}
+    if args.refresh:
+        updates = models.refresh(raw, only=names, force=True, live_codex=True, probe_claude=args.probe_claude)
+    failures = {name: row["error"] for name, row in updates.items() if row.get("error")}
+    if args.set:
+        if failures:
+            raise WindError("Model refresh failed. The account was left unchanged.")
+        try:
+            message = models.set_model(config_path(), selected, args.set, args.effort)
+        except SystemExit as exc:
+            raise WindError(str(exc)) from None
+        if not args.json:
+            print(message)
+        raw = swlib.load_config()
+    result = []
+    for row in models.summary_rows(raw):
+        name = row["name"]
+        if name not in names:
+            continue
+        data = models.load(name)
+        row["models"] = data.get("models") or []
+        row["source"] = data.get("source") or row["kind"]
+        row["fetched_at"] = data.get("fetched_at")
+        row["refreshed"] = name in updates and name not in failures
+        if args.refresh and row["kind"] == "claude" and name not in updates:
+            row["note"] = "Claude probes skipped. --probe-claude sends test prompts and uses allowance."
+        if args.json:
+            result.append(row)
+            continue
+        print(f"{name}  {row['model']}" + (f" · {row['effort']}" if row["effort"] else "") +
+              f"  ({row['where']})")
+        if selected:
+            for model in row["models"]:
+                mark = "*" if model["id"] == row["model"] else " "
+                levels = model.get("efforts") or model.get("family_efforts") or []
+                print(f"  {mark} {model['id']}" + ("   " + ", ".join(levels) if levels else ""))
+        if row.get("note"):
+            print("  " + row["note"])
+        if row.get("error"):
+            print("  Last refresh failed. " + row["error"])
+        elif row["models"]:
+            age = swlib.short_age(time.time() - row["fetched_at"]) if row["fetched_at"] else "unknown"
+            print(f"  {row['count']} models · age {age}")
+        elif not row.get("note"):
+            print(f"  No list yet. Run second-wind models {name} --refresh.")
+    if args.json:
+        print(json.dumps({"accounts": result, "errors": failures}, indent=2))
+    return 1 if failures else 0
+
+
 def command_health(args: argparse.Namespace) -> int:
-    flags = [flag for flag, on in (("--json", args.json), ("--tidy", args.tidy), ("--quick", args.quick)) if on]
+    flags = [flag for flag, on in (("--json", args.json), ("--tidy", args.tidy), ("--quick", args.quick),
+                                   ("--models", args.models)) if on]
     return _sibling("health").main(flags)
 
 
@@ -1599,14 +1774,24 @@ def parser() -> argparse.ArgumentParser:
     status.add_argument("--json", action="store_true")
     status.set_defaults(handler=command_status)
 
+    models = commands.add_parser("models", help="show account models and effort levels, or set an explicit pin")
+    models.add_argument("account", nargs="?", help="show every model for this account")
+    models.add_argument("--refresh", action="store_true", help="query supported clients now")
+    models.add_argument("--probe-claude", action="store_true", help="also send short prompts using Claude allowance")
+    models.add_argument("--set", metavar="MODEL", help="save a model in Second Wind for one account")
+    models.add_argument("--effort", help="save this thinking level with --set")
+    models.add_argument("--json", action="store_true")
+    models.set_defaults(handler=command_models)
+
     migrate = commands.add_parser("migrate-codex-wind", help="merge legacy accounts and copy exchanges into the shared history")
     migrate.add_argument("--config", default="~/.codex-wind/config.json")
     migrate.set_defaults(handler=command_migrate)
 
     run = commands.add_parser("run", help="delegate one task")
     run.add_argument("account")
-    run.add_argument("--prompt-file", required=True)
-    run.add_argument("--workspace", required=True)
+    run.add_argument("--prompt-file", help="read a file or - for standard input")
+    run.add_argument("--workspace", default=".", help="defaults to the current directory")
+    run.add_argument("--dry-run", action="store_true", help="preview locally without sending a prompt")
     access = run.add_mutually_exclusive_group()
     access.add_argument("--review", action="store_true")
     access.add_argument("--work", action="store_true")
@@ -1614,7 +1799,7 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--main-chat", action="store_true",
                      help="Muse: send in the main chat, not a new side chat")
     run.add_argument("--model")
-    run.add_argument("--effort", choices=("low", "medium", "high", "xhigh", "max", "ultra"))
+    run.add_argument("--effort", help="a thinking level supported by this account and model")
     run.add_argument("--timeout", type=int)
     run.add_argument("--ignore-usage", action="store_true",
                      help="send even when the last usage reading says this account is spent")
@@ -1625,6 +1810,7 @@ def parser() -> argparse.ArgumentParser:
     health.add_argument("--json", action="store_true")
     health.add_argument("--tidy", action="store_true")
     health.add_argument("--quick", action="store_true")
+    health.add_argument("--models", action="store_true", help="include account model details")
     health.set_defaults(handler=command_health)
     update = commands.add_parser("update", help="check for a newer Second Wind and install it")
     update.add_argument("--check", action="store_true", help="only say whether one exists")

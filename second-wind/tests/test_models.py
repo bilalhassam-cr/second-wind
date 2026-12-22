@@ -127,9 +127,19 @@ class ParserTests(Base):
         with self.assertRaises(ValueError):
             models.parse_claude_reply(json.dumps({"is_error": True, "result": "bad model"}), "opus")
 
-    def test_next_versions_look_one_release_ahead(self):
-        self.assertEqual(models.next_versions("claude-fable-5-1"), ["claude-fable-5-2"])
-        self.assertEqual(models.next_versions("not-a-claude-id"), [])
+    def test_scheduled_reads_and_forced_refresh_do_not_prompt_claude(self):
+        with mock.patch.dict(models.READERS, {"claude": mock.Mock()}) as readers:
+            for force in (False, True):
+                self.assertEqual(models.refresh(self.cfg, only=["primary"], force=force), {})
+            readers["claude"].assert_not_called()
+
+    def test_explicit_claude_probe_does_not_guess_future_versions(self):
+        with mock.patch.object(models.shutil, "which", return_value="claude"), \
+                mock.patch.object(models, "claude_probe", return_value="claude-fable-5-1") as probe:
+            result = models.refresh(self.cfg, only=["primary"], probe_claude=True)
+        self.assertEqual(result["primary"]["default"], "claude-fable-5-1")
+        self.assertEqual(probe.call_count, len(models.CLAUDE_ALIASES) + 1)
+        self.assertNotIn("claude-fable-5-2", [c.args[-1] for c in probe.call_args_list])
 
 
 class FindingTests(Base):
@@ -216,6 +226,24 @@ class FindingTests(Base):
 
 
 class ReviewFixTests(Base):
+    def test_effective_model_can_come_from_single_quoted_toml(self):
+        self.save_codex(("gpt-a", "list", ["high"]), ("gpt-b", "list", ["low"]))
+        self.cfg["codex"]["effort"] = "low"
+        (self.codex_home / "config.toml").write_text("model = 'gpt-b'\nmodel_reasoning_effort = 'high'\n")
+        self.assertEqual(self.found("Codex"), [])
+        row = next(r for r in models.summary_rows(self.cfg) if r["name"] == "codex")
+        self.assertEqual((row["model"], row["effort"]), ("gpt-b", "low"))
+
+    def test_set_checks_the_inherited_level_before_writing(self):
+        self.save_codex(("gpt-a", "list", ["high"]), ("gpt-b", "list", ["low"]))
+        self.cfg["codex"].update(model="gpt-a", effort="high")
+        self.write_cfg()
+        with self.assertRaisesRegex(SystemExit, "does not take"):
+            models.set_model(swlib.config_path(), "codex", "gpt-b")
+        self.assertEqual(swlib.load_config()["codex"]["model"], "gpt-a")
+        models.set_model(swlib.config_path(), "codex", "gpt-b", "low")
+        self.assertEqual(swlib.load_config()["codex"]["effort"], "low")
+
     def test_a_model_key_inside_a_toml_table_is_not_the_clients_model(self):
         self.save_codex(("gpt-b", "list", ["low"]))
         (self.codex_home / "config.toml").write_text('[mcp_servers.docs.env]\nmodel = "gpt-gone"\n')

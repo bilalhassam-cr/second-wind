@@ -126,6 +126,58 @@ cat
         self.assertNotIn("ARGS=", result.stdout)
 
 class ExtendedTests(CodexWindTests):
+    def test_dry_run_never_opens_prompt_or_starts_client(self):
+        marker = self.root / "called"
+        self.fake("claude", "from pathlib import Path\nPath(%r).touch()\n" % str(marker))
+        result = self.run_cli("run", "claude-work", "--dry-run", "--review", "--prompt-file", "missing")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("DRY RUN", result.stdout)
+        self.assertFalse(marker.exists())
+        self.assertFalse((Path(self.env['SW_HOME']) / "exchanges").exists())
+
+    def test_stdin_keeps_prompt_out_of_arguments_and_custom_bot_key_out_of_environment(self):
+        self.update("bot", label="Assist", kind="grokbot", api_key_env="MY_CUSTOM_BOT_TOKEN")
+        self.env["MY_CUSTOM_BOT_TOKEN"] = "dummy-secret"
+        self.fake("claude", """import sys, json, os
+assert "MY_CUSTOM_BOT_TOKEN" not in os.environ
+assert "Private question" not in " ".join(sys.argv)
+if sys.argv[1] == "auth":
+ print(json.dumps(dict(loggedIn=True,authMethod="claude.ai",email="work@example.com")))
+else:
+ assert "Private question" in sys.stdin.read()
+ assert "--no-session-persistence" in sys.argv
+ print("REPLY")
+""")
+        result = subprocess.run([sys.executable, str(SCRIPT), "run", "claude-work", "--review",
+                                 "--prompt-file", "-"], env=self.env, text=True, input="Private question",
+                                capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "REPLY")
+
+    def test_an_existing_file_cannot_be_overwritten_by_session_metadata(self):
+        existing = self.root / "notes.txt"
+        existing.write_text("keep me")
+        result = self.task("claude-work", "--review", "--session-result", str(existing))
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(existing.read_text(), "keep me")
+        self.assertNotIn("ARGS=", result.stdout)
+
+    def test_antigravity_current_login_and_review_flags(self):
+        self.update("ag", kind="antigravity", label="AG", expected_email="user@example.com")
+        self.fake("agy", """import os,sys,json
+a=sys.argv[1:]
+if a == ["--help"]: print("  login    Sign in\\n  help    Help\\n  --disable-slash-commands    Disable")
+elif a == ["help","login"]: print("  --status    Read sign-in")
+elif a == ["login","--status"]: print("Signed in as user@example.com")
+else:
+ assert "--disable-slash-commands" in a
+ assert "--effort" in a and "none" in a
+ print(json.dumps(dict(status="SUCCESS",response="OK")))
+""")
+        self.assertIn("READY", self.run_cli("status", "ag").stdout)
+        result = self.task("ag", "--review", "--effort", "none")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def update(self, name, **fields):
         path = Path(self.env['SW_HOME']) / 'config.json'
         data = json.loads(path.read_text())
@@ -187,6 +239,8 @@ else:
  assert 'OPENAI_API_KEY' not in os.environ
  assert '-s' in sys.argv and sys.argv[sys.argv.index('-s')+1]=='read-only'
  assert 'mcp_servers.writer.enabled=false' in sys.argv
+ assert 'features.hooks=false' in sys.argv and 'features.plugins=false' in sys.argv
+ assert '--ephemeral' in sys.argv
  Path(sys.argv[sys.argv.index('-o')+1]).write_text('FINAL ONLY')
  print('STARTUP CHATTER')
 ''')

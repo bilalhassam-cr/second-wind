@@ -481,9 +481,9 @@ ROUTE_MAX_AGE = 12 * 3600
 PICKER_MODELS = {
     "secondary": ("claude-fable-5-2/high", "claude-opus-5-5/high",
                   "claude-sonnet-5-5/medium", "claude-haiku-5-5/low"),
-    "codex": ("gpt-6.1-sol/high", "gpt-6.1-sol/medium", "gpt-6-astra/high"),
-    "codex2": ("gpt-6.1-sol/high", "gpt-6.1-sol/medium", "gpt-6-astra/high"),
-    "codex3": ("gpt-6.1-sol/high", "gpt-6.1-sol/medium", "gpt-6-astra/high"),
+    "codex": ("default",),
+    "codex2": ("default",),
+    "codex3": ("default",),
     "grok": ("default/high", "default/medium"),
     "cursor": ("default",),
 }
@@ -605,20 +605,22 @@ def live_model_menu(worker):
     models = [m for m in (data.get("models") or []) if isinstance(m, dict) and m.get("id")]
     rows = []
     if worker in CODEX_ROLES and models:
-        top = models[0]
+        top = next((m for m in models if m["id"] == data.get("default")), models[0])
         levels = top.get("efforts") or []
         wanted = [e for e in ("high", "medium") if not levels or e in levels] or \
             [top.get("default_effort") if top.get("default_effort") in levels else levels[-1]]
+        if "persistent" in levels:
+            wanted.append("persistent")
         for effort in wanted:
             if effort:
                 rows.append({"model": top["id"], "effort": effort,
                              "text": "%s %s" % (top["id"], effort),
                              "note": "%s, %s effort: %s" % (
                                  top.get("label") or top["id"], effort,
-                                 "the newest it offers, complex work" if effort == "high"
-                                 else "everyday tasks")})
+                                 "complex work" if effort == "high" else
+                                 "extended tasks, higher usage" if effort == "persistent" else "everyday tasks")})
         if len(models) > 1:
-            second = models[1]
+            second = next(m for m in models if m is not top)
             effort = "high" if not second.get("efforts") or "high" in second["efforts"] \
                 else second.get("default_effort")
             rows.append({"model": second["id"], "effort": effort,
@@ -2091,6 +2093,29 @@ def agy_path(profile):
     if found:
         return found
     return GEMINI_APP_AGY if os.access(GEMINI_APP_AGY, os.X_OK) else None
+
+
+def agy_features(binary, env, *, check_login=False):
+    """Query help first. An old client can treat an unknown command as a prompt."""
+    def help_text(*args):
+        try:
+            done = subprocess.run([binary, *args], env=env, text=True, input="", capture_output=True,
+                                  timeout=6, check=False, start_new_session=True)
+            return done.stdout + done.stderr if done.returncode == 0 else ""
+        except (OSError, subprocess.SubprocessError):
+            return ""
+
+    help_page = help_text("--help")
+    features = set()
+    if re.search(r"^\s*usage\s+.*\bquota\b", help_page, re.M | re.I):
+        features.add("usage")
+    if re.search(r"^\s*--disable-slash-commands\b", help_page, re.M):
+        features.add("disable-slash-commands")
+    if (check_login and re.search(r"^\s*login\s+", help_page, re.M)
+            and re.search(r"^\s*help\s+", help_page, re.M)
+            and re.search(r"^\s*--status\b", help_text("help", "login"), re.M)):
+        features.add("login-status")
+    return features
 
 
 def antigravity_home_env(env, profile):

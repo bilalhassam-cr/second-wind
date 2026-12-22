@@ -1667,8 +1667,7 @@ class Destinations(Base):
                           "note": "Opus 5.5, high effort: hard reasoning, "
                                   "spends heavily"})
         self.assertEqual([entry["text"] for entry in rows["codex"]],
-                         ["gpt-6.1-sol high", "gpt-6.1-sol medium",
-                          "gpt-6-astra high"])
+                         ["default"])
         # Every preset says what it costs, so a row is never a bare model name.
         for entries in rows.values():
             for entry in entries:
@@ -1725,8 +1724,7 @@ class Destinations(Base):
         self.write_config(codex={"enabled": True},
                           picker={"models": {"codex": []}})
         self.assertEqual([entry["text"] for entry in swlib.model_menu("codex")],
-                         ["gpt-6.1-sol high", "gpt-6.1-sol medium",
-                          "gpt-6-astra high"])
+                         ["default"])
 
 
 class DesktopSessionHere(Base):
@@ -2018,8 +2016,7 @@ class RouteCli(Base):
                       "reasoning, spends heavily", out)
         self.assertIn("codex | Codex | headroom unknown | no current reading",
                       out)
-        self.assertIn("    gpt-6.1-sol medium | GPT-6.1-Sol, medium: everyday "
-                      "tasks", out)
+        self.assertIn("    default | The account's own model and effort", out)
 
     def test_no_destinations_says_so(self):
         self.write_config()

@@ -90,6 +90,39 @@ class ClientTests(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
 
+    def cli(self, *argv):
+        return subprocess.run([sys.executable, str(SCRIPTS / "second_wind.py"), *argv],
+                              capture_output=True, text=True, timeout=12)
+
+    def test_model_list_honours_client_default_and_separate_efforts(self):
+        result = self.cli("models", "codex", "--refresh", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        row = json.loads(result.stdout)["accounts"][0]
+        self.assertEqual(row["model"], "new")
+        self.assertEqual(row["source"], "app-server")
+        self.assertEqual(row["levels"], ["persistent"])
+        self.assertEqual([m["id"] for m in row["models"]], ["new", "other"])
+        self.assertNotIn("PRIVATE", result.stdout)
+        requests = (self.folder / "requests").read_text()
+        result = self.cli("run", "codex", "--review", "--dry-run", "--effort", "persistent")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("effort persistent", result.stdout)
+        result = self.cli("run", "codex", "--review", "--effort", "max", "--prompt-file", "-")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("does not take", result.stderr)
+        self.assertEqual((self.folder / "requests").read_text(), requests)
+        self.assertFalse((self.folder / "unexpected").exists())
+        self.assertFalse((self.folder / "log").exists())
+
+    def test_model_pin_never_reaches_the_wrong_account(self):
+        self.config["codex"]["account"] = "someone@example.com"
+        self.config["codex"]["expected_email"] = "someone@example.com"
+        (self.folder / "config.json").write_text(json.dumps(self.config))
+        result = self.cli("models", "codex", "--refresh", "--set", "new")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("model/list", (self.folder / "requests").read_text())
+        self.assertNotIn("model", json.loads((self.folder / "config.json").read_text())["codex"])
+
     def test_only_queries_and_an_initialisation_notification(self):
         with cc.connect(self.binary, sw.clean_env(self.profile), self.folder) as session:
             self.assertEqual(session.account(), {"email": "demo@example.com", "planType": "plus"})

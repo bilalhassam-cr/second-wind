@@ -116,6 +116,27 @@ class Reader(unittest.TestCase):
         self.assertIn("FAILED: ag", out)
         self.assertIn("not signed in", swlib.load_antigravity_usage("ag")["error"])
 
+    def test_advertised_usage_subcommand_uses_global_flags_before_command(self):
+        fake = self.tmp / "agy"
+        fake.write_text(fake.read_text().replace("import os, sys", """import os, sys
+if sys.argv[1:] == ["--help"]:
+    print("  usage        Show account quota usage")
+    sys.exit()
+"""))
+        code, out = self.run_reader("--account", "ag-work")
+        self.assertEqual(code, 0, out)
+        self.assertIn(" --log-file ", self.mark.read_text())
+        self.assertIn("agy-usage-ag-work.log usage --json", self.mark.read_text())
+        self.assertIn("STDIN=pipe-empty", self.mark.read_text())
+        self.assertNotIn(" -p ", self.mark.read_text())
+
+    def test_invalid_envelopes_do_not_fabricate_quota(self):
+        for value in (envelope([None]), envelope([{"buckets": [[]]}]),
+                      envelope([{"buckets": [{"window": "weekly", "remaining_fraction": "NaN"}]}]),
+                      '{"status":"SUCCESS","command":"usage"}'):
+            with self.assertRaises(ValueError):
+                reader.parse(value)
+
     def test_agy_gets_a_closed_pipe_as_stdin_so_it_never_opens_a_browser(self):
         # agy 1.5.3 starts its browser sign-in whenever silent auth fails and
         # stdin is not a pipe; /dev/null from the launchd timer put a Google

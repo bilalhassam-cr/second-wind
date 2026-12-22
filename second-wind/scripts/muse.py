@@ -141,9 +141,7 @@ def run(args, config, profile):
             workspace = Path(args.workspace).expanduser().resolve()
             if not workspace.is_dir():
                 raise sw.WindError("workspace is not a directory")
-            prompt = Path(args.prompt_file).expanduser().read_text()
-            if not prompt.strip():
-                raise sw.WindError("prompt file is empty")
+            prompt = sw.read_prompt(args.prompt_file)
             timeout = args.timeout if args.timeout is not None else int(config.get("timeout_seconds", 7200))
             if timeout <= 0:
                 raise sw.WindError("timeout must be a positive number of seconds")
