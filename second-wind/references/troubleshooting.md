@@ -1,24 +1,49 @@
 # When it goes wrong
 
-## Start here: is it actually working?
+## Find the failing step
 
-```bash
-python3 "$SW/scripts/health.py"
+Run these commands from the checkout, replacing `ACCOUNT` with the account
+listed by `start`. The installed `~/.second-wind/bin/second-wind` works too.
+
+```sh
+./wind start
+./wind health --quick
+./wind status ACCOUNT
+./wind usage ACCOUNT --refresh
+./wind run ACCOUNT --review --dry-run
 ```
 
-This says what needs you and gives the fix for each: which account to sign in
-to again and the command for it, which client to update, when the fault is in
-Second Wind itself. `--tidy` also clears its own surplus backups. For every
-link in the chain, in full:
+`start` and `health --quick` use local evidence. `status` checks the live
+sign-in and configured destination without a model prompt. `usage --refresh`
+can replace a stale reading. A preview shows the planned permissions without
+starting any client. Check `history 7` for recent outcomes. Use `health` to
+check wiring as well. Use `health --tidy` only when you intend to remove
+surplus backups.
 
-```bash
-python3 "$SW/scripts/setup.py" --check
-```
+* **No accounts**. See [first setup](getting-started.md). An older
+  configuration may need `upgrade-config --dry-run`. Keep a working version 4.
+* **Missing skill or stale copy**. Run `./install.sh --dry-run` with the
+  matching host flag. Check the destination, the original checkout and
+  `update --check`. Restart the calling application. Uncommitted edits stay
+  in place. [Upgrade steps](getting-started.md#upgrade-and-recovery).
+* **Wrong account or sign-in expired**. Stop before delegating. Use
+  `./wind login ACCOUNT --print` to inspect the intended profile. Use
+  `./wind login ACCOUNT` to initiate sign-in after choosing the correct
+  browser profile. Confirm the account and plan before accepting a change.
+  `AUTH` alone cannot verify a specific person.
+* **Missing model or effort**. Use `./wind models ACCOUNT --refresh` and
+  check the exact ID, level and catalogue age. For Claude this skips probes
+  unless explicitly enabled. See [model choices](getting-started.md#choose-a-model).
+* **No reply**. For [Muse](#muse) or [Grok Bot](#grok-bot), read the delivery
+  message and the conversation before considering another task. A receipt
+  proves only delivery. An interruption can leave work running.
 
-It prints every link in the chain, names the conditions blocking handover, and
-ends in `READY`, `ARMED`, `NOT READY` or `NOT ARMED`. Almost everything below is
-faster to diagnose from that output. `setup.py --accounts` adds the current
-figures, and `report.py 7 --share` bundles the lot into one file to send on.
+The following sections also cover the optional Claude integration. Set
+`SW="$HOME/.claude/skills/second-wind"` or the directory of the installed
+skill. `python3 "$SW/scripts/setup.py" --check` inspects the hooks and
+reports the conditions blocking handover. `--accounts` shows cached figures.
+`report.py 7 --share` creates a local diagnostic file. Review it before sharing,
+especially any field notes you wrote.
 
 ## A reading says TRUST PROMPT
 
@@ -45,8 +70,9 @@ its own copy of the project list and can write it back on exit, which silently
 drops ours. Opening the client once in `~/.second-wind/workdir` yourself and
 accepting the dialog there fixes it too.
 
-Codex 0.152.1 shows its own modal, worded differently from Claude's, and its
-trust lives in `~/.codex/config.toml` as a `[projects."<path>"]` block.
+The Codex app-server reader does not interact with a panel. An older CLI's
+interactive fallback can show a trust modal. Its settings are in the chosen
+home's `config.toml` under `[projects."<path>"]`.
 
 ## A reading says PARSER MISMATCH
 
@@ -296,10 +322,11 @@ the block is the mechanism, not a fault.
 
 ## A worker says a model is not supported, or needs a newer version
 
-The model usually exists and the account can use it; the client is too old to
-ask for it. Codex refuses with "not supported when using Codex with a ChatGPT
-account", which names the account when the cause is the client. Claude Code
-names the version it needs, as in "version 2.1.280 or newer is required".
+Check the selected account's catalogue first. Availability varies by plan,
+workspace and client. `models ACCOUNT --reset` restores the client's settings
+after an intentional change of preference. A separate vendor setting can
+still select an unavailable model. Inspect its reported source. If the client
+names a minimum version, check which executable your PATH selects.
 
 For Codex, `setup.py --check` prints a `codex version gate` row. It compares the
 codex on PATH, which is the one the runner starts, with the newest client this
@@ -339,11 +366,13 @@ sat in `mode`, which is why arming a route in one chat used to change another.
 
 ## A route is armed but nothing routes
 
-A route belongs to the session that armed it. Run
+A route belongs to the session that armed it. An ambiguous folder or missing
+session ID stops a scoped change. Use `--session ID` for the intended chat.
+Only choose `--all` when you want every session to follow it. Run
 `python3 "$SW/scripts/route.py" --show`: it names the session id each route was
 written for and says `Applies here: yes` or `no`. `no, it was armed in another
 session` means exactly that, and the fix is to arm it here with
-`route.py --set <worker> --here`, or everywhere with `--all`. A route more than 12
+`route.py --set <worker> --here`. A route more than 12
 hours old is ignored and its file deleted on the next read, so `--show` no longer
 listing it is the expected end of a route nobody cleared.
 
@@ -399,68 +428,33 @@ Your accounts, their logins and their own settings are untouched throughout.
 
 ## Muse
 
-- **UNRECOGNISED SCREEN:** the window is showing a dialog, a preview, a sign-in
-  or some other page, and the line says which. Nothing was pressed. Close it in
-  Muse and run again. For a screen that looks like the ordinary chat, attach
-  the output of `muse ACCOUNT screen` to a report: it holds the layout and none
-  of the conversation.
-- **Accessibility permission:** grant it to the app that runs Second Wind, in
-  System Settings, Privacy & Security, Accessibility, then run again.
-- **In use, or an unsent draft:** nothing was sent, so that the user's own
-  typing is not sent to the wrong chat. Run again when Muse is free.
-- **Waiting for your approval:** the assistant asked the user for permission.
-  The bridge never answers that. The user allows or denies it in Muse, then
-  `muse ACCOUNT check --wait 30` collects the reply. To give the job up
-  instead, `muse ACCOUNT drop` closes it here and touches nothing in Muse.
-- **Exit 124:** delivered, and the assistant may still be working. Use `check`
-  for the rest; never resend the task. Replies already collected do not
-  reappear. A new run is refused until the open one has been checked.
-- **The side chat is not listed:** it was renamed, archived or deleted in the
-  app. Open it there if it still exists, then check again.
-- **Flattened formatting:** a reply is read as the app draws it. Lists, code
-  blocks, links and line breaks are kept; bold and italics are not.
+Use `./wind muse doctor` to inspect the existing app window. It does not
+send a message. The [assistant guide](assistants.md#muse-on-macos) explains
+the name check, side chats, permission decisions and unsent drafts.
+
+| Symptom | What to do |
+| --- | --- |
+| Accessibility unavailable | Check the permission for the app that launches Second Wind. You can use `muse draft --prompt-file task.txt` locally without granting access. |
+| Unrecognised screen | Bring the target chat into view. Check for a dialog or sign-in page. Review `muse ACCOUNT screen` locally for layout details. |
+| Draft, busy chat or assistant mismatch | Leave the existing text intact. Wait for the correct assistant and an idle composer. |
+| Waiting for approval | Review the request yourself in Muse. Second Wind cannot approve it. |
+| Pending, uncertain, timeout or interrupted | Use `muse check --wait 30`. If necessary open the tagged chat manually. A streaming reply may change in place. Never automatically resend. |
+| Unread or abandoned job | Collect unread text first. `muse drop` abandons local tracking only. It cannot cancel a remote action. |
 
 ## Grok Bot
 
-- **404:** Cursor may have withdrawn the undocumented routes. Stop and report
-  this; do not retry through another host or switch to a different API.
-- **Busy:** an earlier turn is still running. Nothing was sent. Use `grokbot
-  ACCOUNT read --bot NAME` for turns started in the app, or `interrupt` when asked.
-  `check` collects only runs second-wind started.
-- **Unexpectedly created bot:** the name lookup can create an empty bot. Check
-  the exact name in the app and correct the configured list. Nothing is sent; you
-  may want to delete the empty bot in the app. There is no `--new`.
-- **Exit 124:** the bot may still be working. Partial replies are printed and
-  recorded. Use `grokbot ACCOUNT check --bot NAME --wait 30` for the rest; never
-  resend the task. A saved cursor prevents already collected replies reappearing.
-- **NOT READY:** set the configured key variable or check that the key file is
-  chmod 600. A 401 means the key was rejected. An identity mismatch blocks run;
-  verify the intended account before deliberately updating its pin.
+Run `./wind grokbot doctor --bot NAME` for a configured legacy destination.
+See [Grok Bot recovery](assistants.md#grok-bot) for the app draft alternative.
 
-For `run`, every failure before the messages request exits 2 and says nothing
-was sent (130 for an interruption). A 4xx from the messages route also exits 2:
-Cursor rejected the message. Any other failure during that request exits 124
-(130 if interrupted): the message may have been delivered. Collect with `check`;
-never resend it, including after an unreadable response or unexpected delivery.
-After acceptance, a settled turn with reply text exits 0. A settled turn that
-was seen busy but finished without replying exits 4: delivered, never resend.
-Every other accepted outcome exits 124 (130 if interrupted), including polling,
-recording errors and an idle turn that never showed busy. It was delivered;
-collect with `check`, never resend. Unread replies block a new run until checked.
+| Symptom | What to do |
+| --- | --- |
+| HTTP 404 after a valid identity check | Automatic conversation access is unavailable at that route. Keep saved cursors. Use an unsent draft for new work. |
+| HTTP 401 or identity mismatch | Verify the dedicated key source and expected owner. Do not paste the key in chat. |
+| No saved conversation | The doctor can only verify the key. Confirm the exact existing name in the app before any authorised send. A misspelling can create an empty bot. |
+| Earlier turn or unread reply | Use `grokbot check --bot NAME --wait 30`. To inspect other turns, use `grokbot read --bot NAME --last 5`. Handle the resulting text privately. |
+| Timeout or uncertain delivery | Keep the local record and inspect the conversation. Check again without sending. An empty reply is insufficient evidence that a message failed to arrive. |
+| Worker errors | Use `bridge status` and check the [upgrade procedure](bot-bridge.md#check-an-existing-worker-before-upgrading). A poll can execute work. |
 
-For `check`, a usage error (config cannot load, unknown account, unknown or
-misspelt `--bot`, no saved state for this bot, or negative `--wait`) exits 2
-with a plain message and no delivery claim: nothing about delivery is known.
-All other outcomes below apply after the state file is loaded.
-
-For `check`, a settled turn exits 0 and prints its replies, or says
-"no new replies; the bot is idle". A turn still working exits 124: with text,
-"more may follow; check again; never resend"; without text,
-"still working, nothing new yet; check again later; never resend".
-Any error exits 124 and says the earlier message was delivered: check again,
-never resend. An interruption exits 130 and keeps unread replies for the next
-check. Checks with no reply text and no error write no exchange or ledger line.
-
-A run with an earlier message still open refuses a new task: run `check` first.
-The marker clears when the run finishes with exit 0 or 4, or `check` settles.
-Unread replies also require `check` before another run.
+`grokbot drop --bot NAME` abandons local tracking after inspection. It refuses
+unread text. `grokbot interrupt --bot NAME` requests remote cancellation.
+Neither action is a connection test.

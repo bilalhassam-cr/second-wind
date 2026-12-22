@@ -1,18 +1,75 @@
 {
   "version": 4,
   "level": "reviewer",
-  "defaults": {"mode": "review"},
+  "defaults": {
+    "mode": "review"
+  },
   "accounts": {
-    "claude-work": {"kind": "claude", "label": "Work Claude", "config_dir": "~/.claude", "expected_email": "work@example.com"},
-    "claude-personal": {"kind": "claude", "label": "Personal Claude", "config_dir": "~/.claude-personal", "expected_email": "personal@example.com"},
-    "codex-work": {"kind": "codex", "label": "Work Codex", "config_dir": "~/.codex-work", "full_access": false},
-    "grok": {"kind": "grok", "label": "Grok"},
-    "cursor": {"kind": "cursor", "label": "Cursor", "expected_email": "personal@example.com", "auth": "interactive"},
-    "antigravity": {"kind": "antigravity", "label": "Antigravity", "model": "gemini-3.8-flash-high"},
-    "antigravity-work": {"kind": "antigravity", "label": "Work Antigravity", "home": "~/.second-wind/antigravity/work"},
-    "grokbot": {"kind": "grokbot", "label": "Grok Bot", "api_key_env": "CURSOR_API_KEY", "expected_email": "user@example.com", "bots": ["Assistant", "Research"], "default_bot": "Assistant"}
+    "claude-work": {
+      "kind": "claude",
+      "label": "Work Claude",
+      "config_dir": "~/.claude",
+      "expected_email": "work@example.com"
+    },
+    "claude-personal": {
+      "kind": "claude",
+      "label": "Personal Claude",
+      "config_dir": "~/.claude-personal",
+      "expected_email": "personal@example.com"
+    },
+    "codex-work": {
+      "kind": "codex",
+      "label": "Work Codex",
+      "config_dir": "~/.codex-work",
+      "full_access": false,
+      "expected_email": "work@example.com",
+      "require_identity": true
+    },
+    "grok": {
+      "kind": "grok",
+      "label": "Grok"
+    },
+    "cursor": {
+      "kind": "cursor",
+      "label": "Cursor",
+      "expected_email": "personal@example.com",
+      "auth": "interactive",
+      "require_identity": true
+    },
+    "antigravity": {
+      "kind": "antigravity",
+      "label": "Antigravity"
+    },
+    "antigravity-work": {
+      "kind": "antigravity",
+      "label": "Work Antigravity",
+      "home": "~/.second-wind/antigravity/work"
+    },
+    "grokbot": {
+      "kind": "grokbot",
+      "label": "Grok Bot",
+      "api_key_env": "GROK_BOT_API_KEY",
+      "expected_email": "user@example.com",
+      "bots": [
+        "Assistant",
+        "Research"
+      ],
+      "default_bot": "Assistant"
+    },
+    "muse": {
+      "kind": "muse",
+      "label": "Muse",
+      "assistant": "Juniper"
+    }
   },
   "aliases": {},
   "timeout_seconds": 7200,
-  "log": {"dir": "~/.second-wind/log", "max_exchange_kb": 200, "prune_days": 30}
+  "log": {
+    "dir": "~/.second-wind/log",
+    "max_exchange_kb": 200,
+    "prune_days": 30
+  },
+  "models": {
+    "probe_claude": false
+  }
 }

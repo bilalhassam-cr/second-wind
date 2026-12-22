@@ -1,13 +1,12 @@
 {
   "version": 4,
-  "created": "2026-09-02",
-  "level": "relief",
+  "level": "reviewer",
   "primary": {
     "kind": "claude",
     "label": "primary",
     "config_dir": "~/.claude",
-    "account": "redacted",
-    "plan": "subscription",
+    "account": "work@example.com",
+    "plan": "unknown",
     "is_default_dir": true,
     "note": "The account this session runs on. Orchestrates, decides, keeps the context."
   },
@@ -16,8 +15,8 @@
     "label": "secondary",
     "enabled": true,
     "config_dir": "~/.claude-secondary",
-    "account": "redacted",
-    "plan": "subscription",
+    "account": "personal@example.com",
+    "plan": "unknown",
     "is_default_dir": false,
     "note": "A second Claude subscription with its own separate usage allowance."
   },
@@ -34,23 +33,27 @@
     "kind": "codex",
     "label": "codex",
     "enabled": true,
-    "account": "redacted",
-    "plan": "subscription"
+    "account": "work@example.com",
+    "plan": "unknown",
+    "config_dir": "~/.codex-work",
+    "require_identity": true,
+    "full_access": false
   },
   "grok": {
     "kind": "grok",
     "label": "grok",
     "enabled": true,
     "account": "unknown",
-    "plan": "SuperGrok or X Premium+"
+    "plan": "unknown"
   },
   "cursor": {
     "kind": "cursor",
     "label": "cursor",
     "enabled": true,
-    "account": "redacted",
-    "plan": "Cursor Pro",
-    "auth": "interactive"
+    "account": "personal@example.com",
+    "plan": "unknown",
+    "auth": "interactive",
+    "require_identity": true
   },
   "thresholds": {
     "five_hour_pct": 90,
@@ -59,20 +62,21 @@
   "refresh": {
     "interval_minutes": 15,
     "workdir": "~/.second-wind/workdir",
-    "launchd": true,
+    "launchd": false,
     "model_picker": false,
-    "cursor": true
+    "cursor": true,
+    "usage_panel": true
   },
   "picker": {
-    "routes": ["second-wind/codex/gpt-6.1-sol/high"],
-    "models": {"codex": ["gpt-6.1-sol/high", "gpt-6.1-sol/medium", "gpt-6-astra/high"]}
+    "routes": [],
+    "models": {}
   },
   "failover": {
-    "enabled": true,
+    "enabled": false,
     "announce": true
   },
   "defaults": {
-    "mode": "work"
+    "mode": "review"
   },
   "log": {
     "dir": "~/.second-wind/log",
@@ -80,11 +84,10 @@
     "prune_days": 30
   },
   "timeout_seconds": 600,
-  "tested_versions": {
-    "claude": "2.1.251",
-    "codex": "0.152.1",
-    "grok": "1.0.13",
-    "cursor": "2026.08.31-4057e58"
+  "skill_dir": "~/.claude/skills/second-wind",
+  "models": {
+    "probe_claude": false
   },
-  "skill_dir": "~/.claude/skills/second-wind"
+  "accounts": {},
+  "aliases": {}
 }

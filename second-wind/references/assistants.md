@@ -1,0 +1,160 @@
+# Muse and Grok Bot
+
+Both assistants can act through connected services. Give them only the context
+they need. Show any message you composed to the person who authorised the task
+before sending. A review asks the assistant to report only. It cannot enforce
+the permissions of an external app.
+
+The examples use the installed launcher. From the repository you can replace
+`"$SW"` with `./wind`.
+
+```sh
+SW="$HOME/.second-wind/bin/second-wind"
+```
+
+## Muse on macOS
+
+### First connection
+
+1. Open the signed-in Muse app, unlock the Mac and leave one chat visible.
+   Finish or save any draft yourself. Resolve any approval card in the app.
+2. Run `"$SW" muse doctor`. It inspects the existing chat without opening
+   another window, changing the chat or sending a message. It also works
+   before you configure an account.
+3. If prompted, decide whether to allow the **app running Second Wind** under
+   System Settings → Privacy & Security → Accessibility. A terminal and a
+   coding app can have different permissions. Reopen the calling app if
+   necessary. You can always use a manual draft instead.
+4. Replace the example name below with the assistant's exact display name.
+   Setup checks the window before saving the profile.
+
+```sh
+"$SW" muse setup --account muse --assistant "Juniper"
+"$SW" muse doctor
+"$SW" run muse --review --dry-run
+```
+
+A name match checks the visible assistant. It cannot verify the human account
+behind the app. The bridge recognises the assistant button in Muse 17 and the
+portrait label in Muse 18. It uses macOS Accessibility and leaves your
+clipboard alone. Changes to the app layout, labels or language can stop it.
+You need a live, unlocked desktop. Avoid interacting with Muse during a handoff.
+
+### Send once and collect later
+
+After checking the destination and authorising the contents of `task.txt`,
+choose **one** way to send. Running both sends two tasks.
+
+| Goal | Command |
+| --- | --- |
+| Wait for the reply | `"$SW" run muse --review --prompt-file task.txt --timeout 120` |
+| Return after delivery | `"$SW" run muse --review --prompt-file task.txt --detach` |
+| Collect the last reply without sending | `"$SW" muse check --wait 30` |
+| Inspect the chat currently on screen | `"$SW" muse read --last 5` |
+| Prepare a manual review message | `"$SW" muse draft --prompt-file task.txt` |
+
+A normal send opens a side chat. `--main-chat` targets the main conversation
+explicitly. The workspace option records where you asked from. Include the
+needed context in the message. The app gets no automatic file attachment.
+
+A detached receipt means the tagged prompt appeared in the chat. **The reply
+is still pending.** `check` looks for that tag in the open or restored chat
+and limits replies to the original turn. Bring a renamed chat into view manually. A streaming bubble can be returned
+again when its text has changed. A new human turn ends the matching region.
+If an untitled side chat cannot be reopened, bring the tagged chat into view
+in Muse before checking again.
+
+### When delivery is unclear
+
+* **A draft, busy chat or unknown screen** means you should inspect the app
+  first. Second Wind checks the composer, assistant and conversation again
+  immediately before pressing Send. It leaves unrelated drafts alone.
+* **Approval requested** means only you can allow or deny the action. Return
+  to `muse check` afterwards. The bridge never answers an approval card.
+* **Timeout, interruption or no usable reply** means inspect the delivery
+  message and use `muse check`. A reply may arrive later. A long quiet period
+  by itself is insufficient evidence that the assistant finished.
+* **A lost connection during Send** leaves a recovery record. Check the tag in
+  Muse before any further send. If the assistant changed, return to the
+  original assistant to collect its saved reply.
+* **An abandoned job** can be closed locally with `muse drop` after inspecting
+  the conversation. It refuses to discard unread replies. It does not cancel
+  work in Muse. Only use it when you intend to stop following that job.
+
+For multiple configured assistants, name the account before the action,
+for example `"$SW" muse studio check --wait 30`. Only one caller may operate
+the Muse window at a time.
+
+## Grok Bot
+
+### Recommended manual handoff
+
+The [official app link](https://docs.grok.com/grok-bot/deep-links) fills in a
+draft for the primary bot or a bot identified by its Share link. It requires no
+API key, account setup or conversation route. The link **contains your text**.
+Keep it out of public logs and issues.
+
+```sh
+"$SW" grokbot draft --primary --prompt-file task.txt
+"$SW" grokbot draft --bot-id BOT_ID --prompt-file task.txt --open
+```
+
+Use the ID at the end of the app's Share link. The second command opens the
+draft on macOS after checking the handler. Both commands leave Send to you.
+Review text is limited to 1,000 UTF-16 units including the instruction.
+Longer drafts are refused. Replies remain in the app. The handoff has no
+automatic polling or ledger. Both draft commands also accept `--prompt-file -`.
+
+### Existing automatic connection
+
+The legacy conversation API can fail independently of authentication.
+**A successful identity check does not prove that chat access works.**
+An HTTP 404 on the saved conversation blocks automatic use. Keep your
+cursors. Inspect the chat and avoid duplicating a possibly delivered task.
+Switch to manual drafts for new work. Creating another key or changing hosts
+is not an established fix.
+
+```sh
+"$SW" grokbot bots
+"$SW" grokbot doctor --bot Assistant
+"$SW" grokbot check --bot Assistant --wait 30
+```
+
+`bots` lists configured names. `doctor` verifies the key and uses a read-only
+request for the saved cursor if one exists. A newly configured destination
+reports **identity only, chat untested** because the older name lookup can
+create an empty bot. `check` collects after the saved cursor. It never sends a
+replacement prompt. A failed identity check leaves unread replies intact.
+
+If you already have access to the legacy route, configure the **exact existing**
+bot names. Store the user API key in a dedicated environment variable or a
+private mode-600 file. Never paste the key or an OAuth token into the command,
+configuration, prompt or repository.
+
+```sh
+"$SW" grokbot setup --account grokbot --key-env GROK_BOT_API_KEY \
+  --bots "Assistant,Research" --default Assistant
+"$SW" grokbot doctor --bot Assistant
+"$SW" run grokbot --bot Assistant --review --dry-run
+```
+
+An alternative to `--key-env` is `--key-file /absolute/path/to/private-key`.
+Setup verifies the owner and stores the email. The account name may precede
+any action, for example `grokbot team doctor --bot Research`. A live call is
+`run grokbot --bot Assistant --review --prompt-file task.txt`. An incorrect
+name can create an empty bot in the older service. Second Wind refuses to
+send to a newly created session.
+
+`grokbot read --bot Assistant --last 5` requests recent conversation text.
+`grokbot interrupt --bot Assistant` explicitly asks the remote bot to stop.
+`grokbot drop --bot Assistant` closes only the local record and refuses unread
+replies. These are different actions. A local drop cannot cancel remote work.
+
+## Reverse bridge
+
+The [optional reverse bridge](bot-bridge.md) can start and resume Claude or
+Codex CLI sessions from a specific bot. It needs separate, explicit permission
+for the bot, accounts, workspace roots and allowed modes. It relies on the
+same legacy routes. `bridge status` inspects the local worker. `bridge poll`
+can execute real work, and `bridge start` installs or refreshes a service.
+Do not use either as a connection test.

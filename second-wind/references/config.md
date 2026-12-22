@@ -1,15 +1,28 @@
 # Configuration
 
-`~/.second-wind/config.json`, version 4, written by setup, `chmod 600`. Edit by hand
-or rerun setup. `scripts/setup.py --show` prints it. `examples/config.example.json`
-in the repository is a complete Claude integration sample. The bundled
-`config.example.json` is the smaller delegation-only sample. Both harnesses read
-this same file; installation does not create a second configuration.
+The default state directory is `~/.second-wind`. Use `SW_HOME` to place it
+elsewhere. Keep it private and keep `config.json` at mode `0600`. Both hosts
+share this file. Prefer [`init` and `add`](getting-started.md) for new accounts.
+Use `upgrade-config --dry-run` for an older role layout. Reinstalling leaves
+settings alone.
+
+The bundled `config.example.json` shows named accounts. The repository's
+`examples/config.example.json` illustrates the optional Claude Code integration.
+Replace all sample sign-ins, names and paths. Remove unused entries. Never
+store credentials in these files. `setup.py --show` contains private metadata.
+
+## Accounts and settings
 
 | Key | Meaning |
 |---|---|
 | `version` | Config schema version. This build writes and expects 4. `--check` fails an older one. |
-| `accounts` | Additional named delegation accounts, used from either harness. Each has `kind` (`claude`, `codex`, `grok`, `cursor`, `antigravity`, `grokbot`, `muse`) and `label`. Claude and Codex require `config_dir`; Claude also requires `expected_email`. Any account may set `model`, its default model, which `--model` overrides. Antigravity takes an optional `home`, the `HOME` its sign-in lives under (one sign-in per `HOME`, so a second account needs its own), and an optional `binary`; otherwise `agy` on PATH, then the copy bundled in the Gemini macOS app. Codex/Cursor compare `expected_email` when their client reports it. These accounts have no picker integration and, except Antigravity, no usage-panel row. |
+| `accounts` | Named destinations, each with a `kind` and `label`. Supported clients are `claude`, `codex`, `cursor`, `grok`, `antigravity`, `muse` and `grokbot`. Named profiles have their own usage rows where supported. Claude routing hooks use the wizard roles. |
+| `accounts.NAME.config_dir` | Required for Claude and Codex. Use a distinct directory for each sign-in. Leave the default Claude environment variable unset. |
+| `accounts.NAME.expected_email` | Required for Claude. `init` saves a verified address whenever available and sets `require_identity`. An identity mismatch blocks delegation. Older profiles without a verified pin can show `AUTH`. |
+| `accounts.NAME.require_identity` | Require the client to return the pinned email. For a legacy unpinned profile, `init CLIENT --name NAME --email ADDRESS` adds a pin after a live match. |
+| `accounts.NAME.model`, `effort` | Optional account preferences. `models NAME --set MODEL --effort LEVEL` records them. `--reset` removes both. Run options override these values for one call. Use a complete Cursor variant ID without an effort option. |
+| `accounts.NAME.home`, `binary` | Optional Antigravity profile home and executable path. The CLI uses one sign-in per home. See [Antigravity setup](setup.md#antigravity-cli). |
+| `models.probe_claude` | Defaults to false. Setting it to true permits real, allowance-consuming Claude prompts during model refreshes, including scheduled ones. |
 | `aliases` | Old account name to canonical account name, such as `{"old-personal":"secondary"}`. Aliases share the destination's sign-in and ledger role; they are not separate profiles. Do not reuse existing role names. |
 | `level` | `reviewer`, `worker` or `relief`. Sets `defaults.mode`, `failover.enabled` and which hooks setup installs. |
 | `primary.config_dir` | The profile that orchestrates and holds the conversation. Usually `~/.claude`. |
@@ -22,7 +35,7 @@ this same file; installation does not create a second configuration.
 | `codex.config_dir` | The `CODEX_HOME` this role runs under. Default `~/.codex`, which is also the directory the Codex desktop app writes: switching workspace in the app rewrites its `auth.json`, and a role sharing that directory changes sign-in with it. Give the role a directory of its own to stop that. Only a non-default directory is ever exported. |
 | `codex.full_access` | When true, work mode runs Codex with `--dangerously-bypass-approvals-and-sandbox`: no sandbox, no approval prompts, and a browser can start, so the browser guard is not added to the prompt. Default false. Review mode is read-only regardless. Set with `--codex-full-access on`, which applies to every Codex role. |
 | `codex2.enabled`, `codex3.enabled` | A second and a third Codex sign-in, each in its own `CODEX_HOME`. Same fields as `codex`; the `config_dir` is required and must differ from every other Codex role's. `codex3` is set with `--codex3 on --codex3-dir`, routes as `second-wind/codex3`, and reads into `usage-codex3.json`. Set with `--codex2 on --codex2-dir ~/.codex-personal`, then `CODEX_HOME=~/.codex-personal codex login`. Its reader writes `usage-codex2.json`, its runner name is `codex2`, and its routing ids are `second-wind/codex2` and the alias `codex-personal`. |
-| `<role>.account`, `<role>.plan` | What the config expects the sign-in to be. A reader records what it actually saw, and the panel and `--check` say `signed in as X, not the configured Y` when the two differ on either field. The plan is compared as well as the account because a workspace switch keeps the email and changes the plan, and the same check catches a plan upgrade or downgrade on an unchanged sign-in. `unknown` on either side is never a drift, and neither is a dead reading. Setup pins these from the newest source first: the live probe, then a reading young enough to show, then the previous config. So after a deliberate change (an upgrade, a downgrade, a workspace switch), refresh the reading (`usage-refresh.sh --force --only codex`) and run `setup.py --repin codex`. It updates only these two fields for the roles named (every enabled role if none are), and leaves hooks, launchd and which workers are on untouched. `--write` also re-pins, but it turns off every worker not named again on the command line, so `--repin` is the safer tool for this. |
+| `<role>.account`, `<role>.plan` | Expected wizard identity and plan. A different email blocks delegation. A verified plan change under the same identity can be accepted and announced. Unknown or expired data cannot establish a change. For an intentional switch, verify the live sign-in, refresh usage and run `setup.py --repin ROLE` only for that role. |
 | `grok.enabled` | Whether Grok Build is available as a worker. Setup checks the login by running `grok models`, which needs a session and sends no prompt. |
 | `cursor.enabled` | Whether Cursor Agent is available as a worker. |
 | `cursor.auth` | `interactive` or `api_key`. An API key authorises delegation only: the usage panel needs a session, so `refresh.cursor` stays false. The runner clears every vendor API key it knows about before starting any worker, whichever vendor the key belongs to, and reads this field for the one exception: `CURSOR_API_KEY` is kept for a Cursor worker on an `api_key` sign-in, and cleared otherwise so an interactive session pays. The exchange records what was cleared and what was kept. |
@@ -34,11 +47,11 @@ this same file; installation does not create a second configuration.
 | `refresh.model_picker` | Whether the `/model` rows are relabelled with the live figures. Setup only records the choice; the refresh writes the `modelPicker` key itself, marked as ours so uninstall can remove it. |
 | `refresh.usage_panel` | Whether the usage pop-up mod is listed in the primary profile's `CLAUDE_CODE_PLUGIN_DIRS`. On by default; only our own entry in that list is ever added or removed. |
 | `refresh.cursor` | Whether the Cursor usage reader runs. False for an API-key sign-in. |
-| `picker.routes` | Extra routing ids to show in the model picker, as a list. Default empty. Every connected worker already gets a row; this is for parameterised ones such as `second-wind/codex/gpt-6.1-sol/high`, which route and choose a model and an effort in one pick. Set with `--picker-routes id,id`. An id naming a worker that is not connected is dropped from the picker rather than shown. |
-| `picker.models` | The model and effort presets `/second-wind` offers per worker, as `{"codex": ["gpt-6.1-sol/high", "gpt-6.1-sol/low"]}`. A worker the block does not name keeps the built-in presets: secondary `claude-fable-5-1/high`, `claude-opus-5-5/high`, `claude-sonnet-5-5/medium`, `claude-haiku-4-5-20251001/low`; codex `gpt-6.1-sol/high`, `gpt-6.1-sol/medium`, `gpt-6-astra/high`; grok `default/high`, `default/medium`; cursor `default`. `default` in the model position means pass no model. Codex takes the efforts each model lists in its home's `models_cache.json`; Grok's effort goes out as `--reasoning-effort`; Cursor takes no effort flag. Set with `--picker-models worker=model/effort,...`, repeating a worker to add rows. A row that cannot be parsed is dropped rather than shown. |
+| `picker.routes` | Optional extra Claude Code routing IDs, e.g. `second-wind/codex/MODEL/LEVEL` with verified values. Use `--picker-routes id,id`. Disconnected workers are omitted. |
+| `picker.models` | Per-role preset overrides, e.g. `{"codex":["default"]}`. Leave the role unset to use its discovered catalogue when available. See [routing](routing.md#presets-per-subscription). |
 | `failover.enabled` | Master switch for automatic handover. True at level `relief` only. |
 | `failover.announce` | Handover always says so. Kept as a key because silence is never the default. |
-| `defaults.mode` | `review` (read-only) or `work` (full access) when no mode is passed. |
+| `defaults.mode` | `review` or `work` when no mode is passed. Work permissions depend on the client. External assistants default to review. |
 | `log.dir` | Where the ledger and the exchange files go. |
 | `log.max_exchange_kb` | Size cap per saved exchange. |
 | `log.prune_days` | How long exchanges are kept. |
@@ -47,7 +60,7 @@ this same file; installation does not create a second configuration.
 | `tested_versions` | Client versions present when setup ran. `--check` warns when an installed client has moved on, because a moved label is the usual cause of a reading that stops parsing. |
 | `skill_dir` | Where the skill lives, so SKILL.md can find its own scripts. |
 
-## Service levels
+## Service levels for the Claude integration
 
 | Level | Mode | Automatic handover | Hooks installed |
 |---|---|---|---|
@@ -72,7 +85,7 @@ anything over.
 The weekly threshold sits lower at 80% on purpose. A weekly window recovers slowly, so
 crossing it matters more than a 5-hour window that refills within the day.
 
-## Staleness, one rule
+## Reading age
 
 Every hook, `--check` and `--accounts` ask the same function:
 
@@ -81,6 +94,9 @@ Every hook, `--check` and `--accounts` ask the same function:
 - **dead**: older than 60 minutes. The guard ignores it and the brief says "no current
   reading" rather than quoting an hour-old percentage.
 - **none**: no reading at all.
+
+Antigravity keeps its own quota windows. It hides readings two hours old
+or more. A failed refresh is reported separately from any last usable reading.
 
 ## Headroom
 
@@ -97,13 +113,22 @@ On-demand availability is context and does not override those pools. Unknown sor
 ```
 ~/.second-wind/
 ├── config.json                the settings above
+├── config.backup-*.json       private snapshots of earlier settings
+├── bin/second-wind            installed launcher
+├── install.json               installer record
+├── backups/                   previous installed copies
+├── models-NAME.json           model catalogue for a specific account
+├── usage-named-NAME.json      named Claude, Codex, Grok or Cursor reading
+├── muse-*.json                local delivery markers
+├── grokbot-*.json             local bot cursors
+├── bridge/                    optional reverse worker, queue and sessions
 ├── workdir/                   empty, pre-trusted, where every reader starts
 ├── runtime/                   the refresh script, swlib, the readers and the
 │                              picker, mirrored here because a launchd agent
 │                              cannot read a skill kept under ~/Documents
 ├── usage-primary.json         last primary reading
 ├── usage-secondary.json       last secondary reading
-├── usage-codex.json           last Codex status-panel reading
+├── usage-codex.json           last Codex app-server or panel reading
 ├── usage-grok.json            last Grok weekly reading
 ├── usage-cursor.json          last Cursor monthly-pools reading
 ├── usage-antigravity-NAME.json  last reading of each Antigravity account's quota pools
@@ -148,7 +173,7 @@ a route armed here beats one armed for every session, and a bare word in `mode`,
 such as `codex` on its own, stays global. `references/routing.md` carries the
 rest.
 
-## Files it edits, and the backups it leaves
+## Files changed by the optional Claude wizard
 
 Setup edits the `settings.json` of the primary and secondary profiles, the `.claude.json`
 of each Claude profile it pre-trusts, and the `config.toml` in each Codex role's
@@ -203,14 +228,16 @@ accounts have no usage-panel or picker integration.
 {
   "kind": "grokbot",
   "label": "Grok Bot",
-  "api_key_env": "CURSOR_API_KEY",
+  "api_key_env": "GROK_BOT_API_KEY",
   "expected_email": "user@example.com",
   "bots": ["Assistant", "Research"],
   "default_bot": "Assistant"
 }
 ```
 
-Put this entry under `accounts`, for example as `grokbot`. Alternatively replace
-`api_key_env` with `"api_key_file": "~/.config/second-wind/cursor-key"`.
+Use the [assistant guide](assistants.md#grok-bot) first. A draft needs no key
+or setup. The older transport may return HTTP 404 even with a valid key.
+For that transport, put this entry under `accounts` as `grokbot`. Alternatively replace
+`api_key_env` with `"api_key_file": "~/.config/second-wind/bot-key"`.
 Read cursors live in private `grokbot-*.json` files under `SW_HOME` (normally
 `~/.second-wind`). These accounts have no usage-panel or picker integration.
