@@ -1,6 +1,7 @@
 """Offline start page, additive account setup and usage for both harnesses."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -73,22 +74,27 @@ def init(args):
     cfg = sw.normalise_config(raw)
     if name in cfg["aliases"]:
         raise sw.WindError(f"{name} is an alias. Choose a different --name.")
-    if name in cfg["accounts"]:
+    exists = name in cfg["accounts"]
+    if exists:
         existing = sw.account(cfg, name)
+        pin = existing.get("expected_email") or ""
         different = (existing.get("kind", "claude") != kind or
-                     (args.email and args.email.casefold() != existing.get("expected_email", "").casefold()))
+                     (args.email and pin and args.email.casefold() != pin.casefold()))
         for key, supplied in (("config_dir", args.profile_dir), ("home", args.home), ("binary", args.binary)):
             if supplied and Path(existing.get(key) or ".").expanduser().resolve() != Path(profile[key]).resolve():
                 different = True
         if different:
             raise sw.WindError(f"{name} already identifies another profile. Choose a different --name.")
-        print(f"{name} is already configured. Nothing changed.")
-        print(f"  {command()} status {name}")
-        return 0
-    if name in raw or name in ("primary", "secondary", "codex2", "codex3"):
+        if pin or not args.email:
+            print(f"{name} is already configured. Nothing changed.")
+            print(f"  {command()} status {name}")
+            return 0
+        profile = existing
+    elif name in raw or name in ("primary", "secondary", "codex2", "codex3"):
         raise sw.WindError(f"{name} is reserved in this configuration. Choose a different --name.")
     if args.dry_run:
-        print(f"Would add {name} ({client}) after checking its sign-in. No client started or files written.")
+        action = "verify and pin" if exists else "add"
+        print(f"Would {action} {name} ({client}) after checking its sign-in. No client started or files written.")
         return 0
     # A live observation is the only source for a pin. Never read auth files.
     status = sw.claude_sign_in(profile) if kind == "claude" else sw.auth_status(profile)
@@ -96,12 +102,18 @@ def init(args):
     reported = isinstance(email, str) and EMAIL.fullmatch(email)
     if args.email and (not reported or args.email.casefold() != email.casefold()):
         raise sw.WindError(f"{client} did not confirm the requested identity. Nothing saved.")
+    if exists:
+        target = raw["accounts"][name] if name in (raw.get("accounts") or {}) else raw[name]
+    else:
+        target = raw.setdefault("accounts", {})[name] = profile
     if reported:
-        profile["expected_email"] = email
-        profile["require_identity"] = True
+        if exists and name in swlib.enabled_roles(raw):
+            target["account"] = email
+        else:
+            target["expected_email"] = email
+        target["require_identity"] = True
     elif kind in ("claude", "codex"):
         raise sw.WindError(f"{client} did not disclose its email. Update the client and check the sign-in.")
-    raw.setdefault("accounts", {})[name] = profile
     sw.account(sw.normalise_config(raw), name)
     with sw.conversation_lock("configuration", "Account setup"):
         if (path.read_bytes() if path.exists() else None) != previous:
@@ -114,10 +126,48 @@ def init(args):
     return 0
 
 
+def upgrade_config(args):
+    """Upgrade the existing role layout without a client call or a wizard rerun."""
+    lock = contextlib.nullcontext() if args.dry_run else sw.conversation_lock("configuration", "Account setup")
+    with lock:
+        path = sw.config_path()
+        if not path.is_file():
+            raise sw.WindError("No configuration yet. Use init for a new account.")
+        before = path.read_bytes()
+        raw = json.loads(before)
+        old = raw.get("version") if isinstance(raw, dict) else None
+        if type(old) is not int or old not in (2, 3, 4):
+            raise sw.WindError("Expected a Second Wind configuration version 2, 3 or 4. Nothing changed.")
+        upgraded = dict(raw, version=4)
+        refresh = upgraded.get("refresh")
+        if isinstance(refresh, dict) and refresh.get("working_dir") and not refresh.get("workdir"):
+            refresh["workdir"] = refresh["working_dir"]
+        cfg = sw.normalise_config(upgraded)
+        if not cfg["accounts"]:
+            raise sw.WindError("No enabled accounts to upgrade. Nothing changed.")
+        for name in [*cfg["accounts"], *cfg["aliases"]]:
+            sw.account(cfg, name)
+        if old == 4:
+            print("Already on configuration version 4. Nothing changed.")
+            return 0
+        print(f"Configuration {old} to 4 · {len(cfg['accounts'])} accounts · sign-ins and hooks unchanged")
+        if args.dry_run:
+            print("Preview only. No configuration or history changed.")
+            return 0
+        if path.read_bytes() != before:
+            raise sw.WindError("Configuration changed during the upgrade. Try again.")
+        sw.write_config(upgraded)
+        print(f"Backup saved beside config.json. Check each sign-in with {command()} status")
+    return 0
+
+
 def add_commands(commands, release):
     page = commands.add_parser("start", help="see local accounts, cached limits and next steps offline")
     page.add_argument("--json", action="store_true")
     page.set_defaults(handler=start, release=release)
+    upgrade = commands.add_parser("upgrade-config", help="upgrade a version 2 or 3 role configuration with a backup")
+    upgrade.add_argument("--dry-run", action="store_true", help="validate and preview without changing config.json")
+    upgrade.set_defaults(handler=upgrade_config)
     create = commands.add_parser("init", aliases=["add"], help="connect one existing sign-in without installing hooks")
     create.add_argument("client", choices=tuple(CLIENTS))
     create.add_argument("--name", help="short account name, defaults to the client")
@@ -321,8 +371,13 @@ def overview(release):
             "commands": []}
     now = time.time()
     if sw.config_path().exists():
-        cfg = sw.load_config()
         raw = swlib.load_config()
+        if raw.get("version") in (2, 3):
+            page["state"] = "upgrade"
+            page["issues"].append(f"Configuration version {raw['version']} needs an upgrade to version 4.")
+            page["commands"] = ["upgrade-config --dry-run", "upgrade-config", "start"]
+            return page
+        cfg = sw.load_config()
         page["state"] = "configured" if cfg["accounts"] else "empty"
         page["default_mode"] = cfg.get("defaults", {}).get("mode") or "choose per run"
         model_rows = {row["name"]: row for row in models.summary_rows(raw)}
@@ -389,7 +444,10 @@ def start(args):
         print(json.dumps(page, indent=2))
         return 0
     print(f"Second Wind {args.release} · local overview")
-    if page["state"] in ("new", "empty"):
+    if page["state"] == "upgrade":
+        print("\n" + page["issues"][0])
+        print("Preview the upgrade first. It keeps your sign-ins, preferences, hooks and history.")
+    elif page["state"] in ("new", "empty"):
         print("\nConnect one existing sign-in. Review is the default for a new setup.")
         if page["available"]:
             print("Found " + ", ".join(CLIENTS[k] for k in page["available"]) + ".")

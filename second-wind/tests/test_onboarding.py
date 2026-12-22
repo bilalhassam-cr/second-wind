@@ -87,6 +87,55 @@ class Start(unittest.TestCase):
         self.assertFalse((self.home / "unexpected").exists())
         self.assertFalse((self.state / "log").exists())
 
+    def test_existing_profiles_can_add_a_verified_pin_without_changing_permission_or_model(self):
+        self.save({"version": 4, "codex": {"enabled": True, "config_dir": "~/.codex",
+                   "full_access": False, "account": "unknown", "model": "demo"},
+                   "accounts": {"alt": {"kind": "codex", "label": "Personal", "config_dir": "~/.codex"}}})
+        before = self.config.read_bytes()
+        self.run_cli("init", "codex", "--email", "wrong@example.com", code=2)
+        self.run_cli("init", "codex", "--email", "demo@example.com", "--dry-run")
+        self.assertEqual(before, self.config.read_bytes())
+        for name in ("codex", "alt"):
+            self.run_cli("init", "codex", "--name", name, "--email", "demo@example.com")
+            self.assertIn("READY", self.run_cli("status", name))
+        data = json.loads(self.config.read_bytes())
+        self.assertEqual(data["codex"]["account"], "demo@example.com")
+        self.assertEqual(data["accounts"]["alt"]["expected_email"], "demo@example.com")
+        self.assertEqual(data["codex"]["model"], "demo")
+        self.assertFalse(data["codex"]["full_access"])
+        self.assertNotIn("_role", data["accounts"]["alt"])
+
+    def test_legacy_role_upgrade_has_no_side_effects_until_asked_and_is_repeatable(self):
+        self.save({"version": 2, "primary": {"config_dir": "~/.claude", "account": "work@example.com"},
+                   "refresh": {"working_dir": "~/readers"}, "aliases": {"main": "primary"},
+                   "defaults": {"mode": "review"}, "failover": {"enabled": False}})
+        before = self.config.read_bytes()
+        self.assertIn("upgrade-config --dry-run", self.run_cli("start"))
+        self.run_cli("upgrade-config", "--dry-run")
+        self.assertEqual(list(self.state.iterdir()), [self.config])
+        self.assertEqual(self.config.read_bytes(), before)
+        self.assertFalse(list(self.state.glob("config.backup-*")))
+        self.run_cli("upgrade-config")
+        after = json.loads(self.config.read_bytes())
+        self.assertEqual(after["version"], 4)
+        self.assertEqual(after["refresh"]["workdir"], "~/readers")
+        self.assertFalse(after["failover"]["enabled"])
+        self.assertEqual(next(self.state.glob("config.backup-*")).read_bytes(), before)
+        self.assertIn("Already", self.run_cli("upgrade-config"))
+        self.assertEqual(len(list(self.state.glob("config.backup-*"))), 1)
+        self.assertFalse((self.home / ".claude/settings.json").exists())
+        self.assertIn("DRY RUN", self.run_cli("run", "main", "--dry-run"))
+
+    def test_newer_or_invalid_config_is_left_intact_with_structured_errors(self):
+        self.save({"version": 99})
+        before = self.config.read_bytes()
+        self.run_cli("upgrade-config", code=2)
+        for cmd in ("models", "status", "usage"):
+            issue = json.loads(self.run_cli(cmd, "--json", code=2))
+            self.assertFalse(issue["ok"])
+            self.assertIn("error", issue)
+        self.assertEqual(self.config.read_bytes(), before)
+
     def test_wrong_sign_in_does_not_create_or_replace_config(self):
         self.run_cli("init", "claude", "--email", "other@example.com", code=2)
         self.assertFalse(self.config.exists())
