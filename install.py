@@ -222,6 +222,22 @@ def launcher(skills, remove=False):
     return path
 
 
+def refresh_existing_readers(skill):
+    """Update the existing private mirror without starting a reader or timer."""
+    folder = state_dir() / "runtime"
+    if not (state_dir() / "config.json").is_file() or not (folder / "usage-refresh.sh").is_file():
+        return False
+    if folder.is_symlink():
+        print("Skipped a linked reader directory. Check the runtime location before refreshing.", file=sys.stderr)
+        return False
+    result = subprocess.run([sys.executable, "-I", str(skill / "scripts/swlib.py"),
+                             "--sync-runtime", str(skill)], capture_output=True, text=True)
+    if result.returncode:
+        raise ValueError("The skill was installed but the private usage readers could not be updated. "
+                         "Check the runtime folder and run the installer again.")
+    return True
+
+
 def removable(target, root):
     """Whether a folder is an installed copy of the skill and nothing more.
 
@@ -377,6 +393,7 @@ def main():
                         print(f"Another Codex copy exists at {other}. Keep only the copy you intend to use.")
         other_installs = [path for key in ("claude", "codex") if (path := recorded(key))]
         cli = launcher(targets + other_installs)
+        readers = refresh_existing_readers(root / "second-wind")
     except (ValueError, OSError) as exc:
         parser.exit(2, f'install: {exc}\n')
     if args.quiet:
@@ -391,6 +408,8 @@ def main():
         print("In Claude Code, type /second-wind.")
     if was_set_up:
         print("Your configuration and history are in place. Check your accounts without sending a task.")
+        if readers:
+            print("Updated the existing usage readers. No background job was started.")
     else:
         print("Start here to connect your first account. No sign-ins, hooks or background jobs were changed.")
     print(f"  {command} start")

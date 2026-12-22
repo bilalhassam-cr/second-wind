@@ -1392,8 +1392,8 @@ def _runtime_source(skill_dir):
 def sync_runtime(skill_dir):
     """Mirror the scheduled-refresh files into ~/.second-wind/runtime.
 
-    A file is copied only when the mirror is missing it, or the source is newer,
-    or the sizes differ. The executable bit is preserved. Nothing in the mirror
+    A file is copied only when missing, different, or missing its mode. A release
+    can carry an older timestamp than an installed copy. Nothing in the mirror
     that this list does not name is ever deleted, and the source is only ever
     read. Returns ``{dir, copied, skipped, missing}``.
     """
@@ -1417,17 +1417,18 @@ def sync_runtime(skill_dir):
             dst_stat = os.stat(dst)
         except OSError:
             dst_stat = None
-        if (dst_stat is not None and dst_stat.st_size == src_stat.st_size
-                and int(src_stat.st_mtime) <= int(dst_stat.st_mtime)):
-            result["skipped"].append(name)
-            continue
+        if (dst_stat is not None and not os.path.islink(dst)
+                and dst_stat.st_size == src_stat.st_size and dst_stat.st_mode == src_stat.st_mode):
+            with open(src, "rb") as a, open(dst, "rb") as b:
+                if a.read() == b.read():
+                    result["skipped"].append(name)
+                    continue
         handle, tmp = tempfile.mkstemp(dir=target, prefix=".second-wind-",
                                        suffix=".tmp")
         os.close(handle)
         try:
             shutil.copyfile(src, tmp)
-            # mode and times together: the mode carries the executable bit, and
-            # the mtime is what makes the next sync skip this file.
+            # Keep mode and times together, including the executable bit.
             shutil.copystat(src, tmp)
             os.replace(tmp, dst)
         except Exception:
@@ -2706,7 +2707,9 @@ def _main(argv):
         return 0 if field_note_refresh() or not field_notes_enabled() else 1
     if len(argv) == 3 and argv[1] == "--sync-runtime":
         try:
-            sync_runtime(argv[2])
+            result = sync_runtime(argv[2])
+            if result["missing"]:
+                raise ValueError("Missing " + ", ".join(result["missing"]))
         except Exception as problem:
             sys.stderr.write("swlib: could not mirror the runtime files: %s\n"
                              % problem)

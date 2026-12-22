@@ -50,6 +50,30 @@ class InstallTests(unittest.TestCase):
         self.assertFalse((self.root/'.claude').exists())
         self.assertEqual(self.install('--codex','--link').returncode,0)
 
+    def test_upgrade_repairs_existing_readers_without_starting_or_adding_a_timer(self):
+        state = self.root / ".second-wind"
+        state.mkdir()
+        cfg = state / "config.json"
+        cfg.write_text('{"version":4}')
+        runtime = state / "runtime"
+        self.assertEqual(self.install("--both").returncode, 0)
+        self.assertFalse(runtime.exists())
+        runtime.mkdir()
+        refresh = runtime / "usage-refresh.sh"
+        refresh.write_text("#!/bin/sh\nexit 1\n")
+        source = ROOT / "second-wind/scripts/swlib.py"
+        old = runtime / "swlib.py"
+        old.write_bytes(b"x" * source.stat().st_size)
+        self.assertEqual(self.install("--both", "--dry-run").returncode, 0)
+        self.assertFalse((runtime / "codex_client.py").exists())
+        done = self.install("--both")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertTrue((runtime / "codex_client.py").is_file())
+        self.assertEqual(old.read_bytes(), source.read_bytes())
+        self.assertEqual(cfg.read_text(), '{"version":4}')
+        self.assertFalse((self.root / "Library/LaunchAgents").exists())
+        self.assertFalse((state / "log").exists())
+
     def test_new_codex_install_has_metadata_and_a_working_private_launcher(self):
         result = self.install("--codex")
         self.assertEqual(result.returncode, 0, result.stderr)
