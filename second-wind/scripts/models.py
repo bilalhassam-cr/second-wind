@@ -344,7 +344,7 @@ def claude_probe(binary, env, cwd, model):
     return parse_claude_reply(run(argv, env, cwd, timeout=90), model or "")
 
 
-CLAUDE_ID = re.compile(r"^claude-(?P<family>[a-z]+)-(?P<major>\d+)(?:-(?P<minor>\d{1,2}))?"
+CLAUDE_ID = re.compile(r"^claude-(?P<family>[a-z]+)-(?P<major>\d{1,4})(?:-(?P<minor>\d{1,2}))?"
                        r"(?:-\d{8})?$")
 
 
@@ -713,14 +713,10 @@ def newer(kind, data, model_id):
     if kind == "claude":
         parsed = claude_version(model_id)
         current = (data.get("newest") or {}).get(parsed[0]) if parsed else None
-        return current if current and claude_version(current)[1] > parsed[1] else None
-    if kind == "antigravity":
-        family, effort = split_effort(model_id)
-        top = data.get("top_family")
-        if not top or family == top:
-            return None
-        candidate = "%s-%s" % (top, effort) if effort else top
-        return candidate if model_entry(data, candidate) else data.get("top")
+        candidate = claude_version(current)
+        if (parsed and candidate and parsed[0] == candidate[0]
+                and candidate[1] > parsed[1] and model_entry(data, current)):
+            return current
     # Ordering or a different account default does not establish a release date.
     return None
 

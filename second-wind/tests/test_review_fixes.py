@@ -137,12 +137,10 @@ class Panel(Home):
         self.assertNotIn("primary", "\n".join(swlib.brief_card(cfg)))
         self.assertEqual(swlib.enabled_roles({"version": 4, "primary": {"label": "Work"}}), ["primary"])
 
-    def test_presets_name_current_models(self):
-        presets = " ".join(swlib.PICKER_MODELS["secondary"])
-        self.assertIn("claude-fable-5-2", presets)
-        self.assertIn("claude-haiku-5-5", presets)
-        for entry in swlib.PICKER_MODELS["secondary"]:
-            self.assertIn(entry, swlib.MODEL_NOTES)
+    def test_unverified_profiles_do_not_advertise_specific_versions(self):
+        for worker in ("secondary", "codex", "codex2", "codex3"):
+            self.assertEqual(swlib.PICKER_MODELS[worker], ("default",))
+            self.assertIn("default", swlib.MODEL_NOTES)
 
 
 class Spacing(Home):

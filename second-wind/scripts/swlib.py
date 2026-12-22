@@ -526,13 +526,10 @@ ROUTE_MAX_AGE = 12 * 3600
 # config and setup cannot disagree about what a worker can be asked for.
 # Cursor takes no effort flag; Grok's is --reasoning-effort; Codex takes the
 # efforts each model lists in its home's models_cache.json.
-# Claude presets name the exact model, never an alias. An alias resolves inside
-# whichever client runs the worker, and an older client keeps its old target, so
-# a row reading Opus 5.5 could quietly run Opus 5. Four at most per worker,
-# because the presets are offered as one question, and a question takes four.
+# Until a profile has proved a model, inherit the client's selection.
+# Giving an unverified alias a version label can silently run an older model.
 PICKER_MODELS = {
-    "secondary": ("claude-fable-5-2/high", "claude-opus-5-5/high",
-                  "claude-sonnet-5-5/medium", "claude-haiku-5-5/low"),
+    "secondary": ("default",),
     "codex": ("default",),
     "codex2": ("default",),
     "codex3": ("default",),
@@ -543,16 +540,6 @@ PICKER_MODELS = {
 # somebody guess from a model name. A preset nobody wrote a line for gets a
 # plain description built from its own words.
 MODEL_NOTES = {
-    "claude-fable-5-2/high":
-        "Fable 5.2, high effort: the strongest model, long deliverables",
-    "claude-opus-5-5/high": "Opus 5.5, high effort: hard reasoning, spends heavily",
-    "claude-sonnet-5-5/medium":
-        "Sonnet 5.5, medium: everyday tasks, light on the allowance",
-    "claude-haiku-5-5/low": "Haiku 5.5, low: the cheapest pass",
-    "gpt-6.1-sol/high": "GPT-6.1-Sol, high effort: complex problems, slower",
-    "gpt-6.1-sol/medium": "GPT-6.1-Sol, medium: everyday tasks",
-    "gpt-6-astra/high":
-        "GPT-6-Astra, high effort: the frontier model, the most demanding work",
     "default/high": "The account's own model, high reasoning effort",
     "default/medium": "The account's own model, medium reasoning effort",
     "default": "The account's own model and effort; neither is passed",
@@ -644,6 +631,9 @@ def load_models(name):
         for row in rows:
             if not isinstance(row, dict) or not isinstance(row.get("id"), str) or not row["id"].strip():
                 raise ValueError
+            for key in ("label", "default_effort", "effort", "family"):
+                if row.get(key) is not None and not isinstance(row[key], str):
+                    raise ValueError
             for key in ("efforts", "family_efforts"):
                 levels = row.get(key)
                 if levels is not None and (not isinstance(levels, list)
@@ -652,10 +642,18 @@ def load_models(name):
         for key in ("aliases", "newest", "alias_errors", "pins"):
             if key in data and data[key] is not None and not isinstance(data[key], dict):
                 raise ValueError
+        for key in ("aliases", "newest", "alias_errors"):
+            if any(not isinstance(v, str) for v in (data.get(key) or {}).values()):
+                raise ValueError
+        for pin in (data.get("pins") or {}).values():
+            if (not isinstance(pin, dict) or not isinstance(pin.get("ok"), bool)
+                    or any(pin.get(k) is not None and not isinstance(pin[k], str)
+                           for k in ("error", "answered"))):
+                raise ValueError
         for key in ("checked_at", "fetched_at"):
             if data.get(key) is not None:
                 value = number(data[key])
-                if value is None or value < 0:
+                if value is None or not 0 <= value < 253402300800:
                     raise ValueError
                 data[key] = int(value)
         for key in ("error", "top", "default", "top_family", "source"):
@@ -670,10 +668,10 @@ def load_models(name):
 
 # What each Claude alias is for, in a picker row. The model behind the alias
 # comes from the account's own answer, so the row names what will run.
-CLAUDE_PICKER = (("fable", "high", "the strongest model, long deliverables"),
-                 ("opus", "high", "hard reasoning, spends heavily"),
-                 ("sonnet", "medium", "everyday tasks, light on the allowance"),
-                 ("haiku", "low", "the cheapest pass"))
+CLAUDE_PICKER = (("fable", "high", "long deliverables"),
+                 ("opus", "high", "complex work"),
+                 ("sonnet", "medium", "everyday tasks"),
+                 ("haiku", "low", "quick checks"))
 
 
 def live_model_menu(worker):
@@ -714,7 +712,9 @@ def live_model_menu(worker):
         chosen = dict(data.get("aliases") or {}, **(data.get("newest") or {}))
         for alias, effort, why in CLAUDE_PICKER:
             model = chosen.get(alias)
-            if model:
+            if (model and model.startswith("claude-" + alias + "-")
+                    and _ROUTE_TOKEN.fullmatch(model)
+                    and (not models or any(m["id"] == model for m in models))):
                 rows.append({"model": model, "effort": effort, "text": "%s %s" % (model, effort),
                              "note": "%s, %s effort: %s" % (model, effort, why)})
     return rows[:4]

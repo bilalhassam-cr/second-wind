@@ -178,12 +178,27 @@ class FindingTests(Base):
         self.assertEqual(found[0]["level"], health.FIX)
         self.assertNotIn("Antigravity", health.healthy_labels(self.cfg, found))
 
-    def test_an_older_family_still_offered_is_a_note_naming_the_newest(self):
+    def test_list_order_does_not_imply_another_family_is_newer(self):
         self.cfg["accounts"]["agy"]["model"] = "gemini-4-hydrogen-high"
         self.save("agy", **models.parse_agy(AGY_LIST))
-        item = self.found("Antigravity")[0]
-        self.assertEqual((item["level"], item["code"]), ("note", "model-newer"))
-        self.assertIn("gemini-4-neon-high", item["what"])
+        self.assertEqual(self.found("Antigravity"), [])
+
+    def test_never_advise_a_missing_or_unrelated_claude_upgrade(self):
+        for latest in ("invalid", "claude-opus-20", "claude-sonnet-9"):
+            data = {"newest": {"opus": latest}, "models": [{"id": "claude-sonnet-9"}]}
+            self.assertIsNone(models.newer("claude", data, "claude-opus-4"))
+
+    def test_recent_lists_stop_invalid_runs_but_an_old_list_is_not_a_veto(self):
+        import argparse
+        import second_wind as sw
+        for role, kind in (("agy", "antigravity"), ("grok", "grok"), ("cursor", "cursor")):
+            args = argparse.Namespace(model="not-listed", effort=None)
+            profile = {"_role": role, "kind": kind}
+            self.save(role, models=[{"id": "live"}])
+            with self.assertRaisesRegex(sw.WindError, "recent list"):
+                sw.model_choice(profile, args)
+            self.save(role, models=[{"id": "live"}], fetched_at=10)
+            self.assertEqual(sw.model_choice(profile, args)[0], "not-listed")
 
     def test_the_top_model_is_fine(self):
         self.cfg["accounts"]["agy"]["model"] = "gemini-4-neon-high"
@@ -264,7 +279,10 @@ class ReviewFixTests(Base):
 
     def test_malformed_model_cache_never_drives_recommendations_or_crashes(self):
         for bad in (dict(models=[{}]), dict(models=17), dict(models=[dict(id="bad", efforts=[3])]),
-                    dict(fetched_at="bad"), dict(fetched_at="nan")):
+                    dict(fetched_at="bad"), dict(fetched_at="nan"), dict(fetched_at=1e90),
+                    dict(pins={"opus": 2}), dict(pins={"opus": {"ok": True, "error": []}}),
+                    dict(models=[dict(id="one", default_effort={})]), dict(newest={"opus": []}),
+                    dict(alias_errors={"haiku": 1})):
             self.save("codex", **bad)
             row = next(row for row in models.summary_rows(self.cfg) if row["name"] == "codex")
             self.assertEqual(row["count"], 0)

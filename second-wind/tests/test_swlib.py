@@ -1658,27 +1658,17 @@ class Destinations(Base):
         self.house()
         rows = {row["worker"]: row["models"] for row in swlib.destinations()}
         self.assertEqual([entry["text"] for entry in rows["secondary"]],
-                         ["claude-fable-5-2 high", "claude-opus-5-5 high",
-                          "claude-sonnet-5-5 medium",
-                          "claude-haiku-5-5 low"])
-        self.assertEqual(rows["secondary"][1],
-                         {"model": "claude-opus-5-5", "effort": "high",
-                          "text": "claude-opus-5-5 high",
-                          "note": "Opus 5.5, high effort: hard reasoning, "
-                                  "spends heavily"})
+                         ["default"])
         self.assertEqual([entry["text"] for entry in rows["codex"]],
                          ["default"])
-        # Every preset says what it costs, so a row is never a bare model name.
+        # Every preset explains its behaviour.
         for entries in rows.values():
             for entry in entries:
                 self.assertTrue(entry["note"].strip(), entry)
 
-    def test_the_claude_presets_name_exact_models(self):
-        # An alias resolves inside whichever client runs the worker, and an
-        # older client keeps its old target: one install still sent `opus` to
-        # Opus 5 after Opus 5.5 shipped, under a row that would have said 5.5.
-        for entry in swlib.model_menu("secondary", cfg={}):
-            self.assertTrue(entry["model"].startswith("claude-"), entry)
+    def test_unknown_claude_profile_inherits_the_client_default(self):
+        self.assertEqual(swlib.model_menu("secondary", cfg={}),
+                         [swlib.parse_model_entry("default")])
 
     def test_no_default_menu_is_longer_than_one_question_can_show(self):
         # The presets are offered as one AskUserQuestion, which takes four
@@ -1716,9 +1706,7 @@ class Destinations(Base):
                          ["gpt-6 low", "default"])
         # A worker the block does not name keeps the built-in presets.
         self.assertEqual([entry["text"] for entry in swlib.model_menu("secondary")],
-                         ["claude-fable-5-2 high", "claude-opus-5-5 high",
-                          "claude-sonnet-5-5 medium",
-                          "claude-haiku-5-5 low"])
+                         ["default"])
 
     def test_an_empty_menu_in_the_config_falls_back(self):
         self.write_config(codex={"enabled": True},
@@ -2028,8 +2016,7 @@ class RouteCli(Base):
         out = self.run_route("--destinations").stdout
         self.assertIn("secondary | spare Claude | 80% headroom | 5h 10%, 7d 20%",
                       out)
-        self.assertIn("    claude-opus-5-5 high | Opus 5.5, high effort: hard "
-                      "reasoning, spends heavily", out)
+        self.assertEqual(out.count("    default | The account's own model and effort"), 2)
         self.assertIn("codex | Codex | headroom unknown | no current reading",
                       out)
         self.assertIn("    default | The account's own model and effort", out)

@@ -806,8 +806,9 @@ def model_choice(profile, args):
     current, level, _ = models.effective(name, kind, profile, cfg, data)
     actual = model or current
     recent = data if -60 <= age <= models.LIST_TTL and not data.get("error") else {}
-    if kind == "codex" and model and recent.get("source") == "app-server" and \
-            recent.get("models") and not models.model_entry(recent, model):
+    authoritative = ((kind == "codex" and recent.get("source") == "app-server")
+                     or kind in ("antigravity", "cursor", "grok"))
+    if authoritative and model and recent.get("models") and not models.model_entry(recent, model):
         raise WindError(f"{model} is absent from {name}'s recent list. Run second-wind models {name} --refresh.")
     models.validate_effort(kind, actual, effort or level, recent)
     default_effort = (models.model_entry(data, actual) or {}).get("default_effort")
