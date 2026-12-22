@@ -127,7 +127,10 @@ effort levels vary by account, plan and client version. For a single Claude
 account, `./wind models ACCOUNT --refresh` reads the native `/model` menu and
 separates labels that require a client update. It sends no model request.
 To verify exact IDs, `./wind models ACCOUNT --refresh --probe-claude` sends
-real test prompts and **uses allowance**. Probing is off by default.
+real test prompts and **uses allowance**. Probing is off by default. If you
+previously enabled `models.probe_claude`, a scheduled or all-account refresh
+can also send test prompts. A previous CLI reply and the current interactive
+picker can differ. Check the update notices before switching.
 
 ## What a worker can do
 

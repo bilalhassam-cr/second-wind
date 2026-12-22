@@ -623,6 +623,25 @@ def models_path(name):
     return os.path.join(sw_home(), "models-%s.json" % re.sub(r"[^A-Za-z0-9_-]", "-", name))
 
 
+def current_catalogue(data, now=None):
+    """Keep old lists for inspection, without using them as current defaults."""
+    stamp = number(data.get("fetched_at"))
+    if data.get("error") or not stamp:
+        return False
+    age = (time.time() if now is None else now) - stamp
+    return -60 <= age < 7 * 86400
+
+
+def model_error(value):
+    """An old client failure can contain a whole JSON reply or a session ID."""
+    message = scrub(str(value)).strip()
+    if message.lower().startswith("no claude model answered"):
+        return "No Claude model answered. Check the profile sign-in and model access."
+    if re.search(r'[\x00-\x1f{}]|session[_ -]?id|bearer\s+|api[_ -]?key|access[_ -]?token', message, re.I):
+        return "The client could not list models. Check the sign-in and refresh."
+    return message[:300]
+
+
 def load_models(name):
     try:
         with open(models_path(name)) as handle:
@@ -663,6 +682,8 @@ def load_models(name):
         for key in ("error", "top", "default", "top_family", "source"):
             if data.get(key) is not None and not isinstance(data[key], str):
                 raise ValueError
+        if data.get("error"):
+            data["error"] = model_error(data["error"])
         return data
     except OSError:
         return {}
@@ -683,6 +704,8 @@ def live_model_menu(worker):
     is none yet. Fixed presets went stale twice: a Free Codex account was
     offered two models it does not have, and a newer pair went unoffered."""
     data = load_models(worker)
+    if not current_catalogue(data):
+        return []
     models = [m for m in (data.get("models") or []) if isinstance(m, dict) and m.get("id")]
     rows = []
     if worker in CODEX_ROLES and models:

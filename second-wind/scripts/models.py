@@ -47,7 +47,6 @@ EFFORT_SUFFIX = re.compile(r"^(?P<base>.+?)-(?P<effort>none|low|medium|high|xhig
 # A failed read is only news once the last good list is this old.
 QUIET_FAILURE = {"claude": 3 * 86400}
 QUIET_FAILURE_DEFAULT = 86400
-STALE_CODEX_LIST = 7 * 86400
 # How a client says a model does not exist, as opposed to being busy.
 RETIRED = re.compile(r"not.?found|invalid model|not available|does not exist|unknown model|"
                      r"unrecognized.?model|not supported|retired", re.I)
@@ -384,7 +383,10 @@ def _probe_all(binary, env, cwd, asks):
             try:
                 answers[ask] = future.result()
             except Exception as exc:
-                errors[ask] = swlib.scrub(str(exc))[:200]
+                # Some clients put the session and usage payload in the
+                # error line. Only the model refusal matters for a pin.
+                errors[ask] = ("unrecognized model" if RETIRED.search(str(exc))
+                               else "Probe failed. Check sign-in and allowance.")
     return answers, errors
 
 
@@ -442,8 +444,7 @@ def read_claude(name, profile, cfg, cwd):
     for model_id in proven:
         answers.setdefault(model_id, model_id)
     if not answers:
-        raise ValueError("no Claude model answered: %s" % "; ".join(
-            "%s: %s" % (ask or "default", err) for ask, err in sorted(errors.items())))
+        raise ValueError("No Claude model answered. Check the profile sign-in and model access.")
     aliases = {alias: answers[alias] for alias in CLAUDE_ALIASES if alias in answers}
     # An exact id is offered when the model that answered is that id.
     pins = {ask: {"ok": answers.get(ask) == ask, "answered": answers.get(ask),
@@ -504,7 +505,7 @@ def refresh_one(name, kind, profile, cfg, cwd, now=None, live_codex=False):
                     "alias_errors", "fetched_at", "source"):
             if key in previous:
                 record[key] = previous[key]
-        record["error"] = swlib.scrub(str(exc))[:300] or exc.__class__.__name__
+        record["error"] = swlib.model_error(exc) or exc.__class__.__name__
     swlib.write_json_atomic(cache_path(name), record)
     return record
 
@@ -561,7 +562,7 @@ def _refresh(cfg, only=None, force=False, cwd=None, now=None, probe_claude=False
             try:
                 results[futures[future]] = future.result()
             except Exception as exc:
-                results[futures[future]] = {"error": str(exc)}
+                results[futures[future]] = {"error": swlib.model_error(exc)}
     return results
 
 
@@ -766,9 +767,17 @@ def findings(cfg, now=None, fix="fix", note="note"):
                             "what": "Its model list could not be read%s: %s" % (
                                 " since %s" % time.strftime("%-d %b", time.localtime(good))
                                 if good else "", data["error"]),
-                            "fix": ("Use models --refresh --probe-claude to send test prompts."
-                                    if kind == "claude" else "It is retried every hour.")})
+                            "fix": "Check the sign-in, then run second-wind models %s --refresh." % name})
+            continue
         if not data.get("models"):
+            continue
+        fetched = swlib.number(data.get("fetched_at")) or 0
+        if not swlib.current_catalogue(data, now):
+            when = time.strftime("%-d %b", time.localtime(fetched)) if fetched else "unknown"
+            out.append({"level": note, "code": "model-list-old", "who": who,
+                        "what": "The model list is historical. Last successful check %s." % when,
+                        "fix": "Run second-wind models %s --refresh." % name if kind != "claude" else
+                               "Check /model in Claude Code. A new ID probe is optional and uses allowance."})
             continue
         seen = set()
         uses = in_use(name, kind, profile, cfg, data)
@@ -779,15 +788,6 @@ def findings(cfg, now=None, fix="fix", note="note"):
                          "where": "the client's own default", "ours": True})
         running = next((u["model"] for u in uses if u.get("model") and u["source"] != "picker"),
                        None) or data.get("default") or data.get("top")
-        if kind == "codex":
-            fetched = swlib.number(data.get("fetched_at")) or 0
-            if fetched and now - fetched >= STALE_CODEX_LIST:
-                out.append({"level": note, "code": "model-list-old", "who": who,
-                            "what": "Codex last fetched its model list on %s, so a newer or "
-                                    "retired model would not show." % time.strftime(
-                                        "%-d %b", time.localtime(fetched)),
-                            "fix": "Run second-wind models %s --refresh." % name})
-                continue
         for use in uses:
             model, effort = use.get("model"), use.get("effort")
             key = (model, effort, use["source"])
@@ -826,12 +826,13 @@ def findings(cfg, now=None, fix="fix", note="note"):
                                         "command": set_command(name, model, level)}]
                 out.append(item)
             better = newer(kind, data, model) if use["source"] != "picker" else None
-            if better and is_offered:
+            if better and is_offered and now - fetched < CLAUDE_TTL:
                 item = {"level": note, "code": "model-newer", "who": who,
-                        "what": "Runs %s (set in %s). This account also offers %s."
+                        "what": "Uses %s (%s). The last CLI probe also got a reply from %s. "
+                                "The interactive picker may require a Claude Code update."
                                 % (model, use["where"], better),
-                        "fix": ("Switch to it, or keep %s." % model if use["ours"]
-                                else "Change it in %s, or keep %s." % (use["where"], model))}
+                        "fix": "Check second-wind models %s --refresh before switching, or keep %s."
+                               % (name, model)}
                 if use["ours"]:
                     item["buttons"] = [{"label": "Switch to %s" % better,
                                         "command": set_command(name, better)}]
@@ -848,17 +849,19 @@ def summary_rows(cfg):
         if kind not in READERS:
             continue
         data = load(name)
-        model, effort, where = effective(name, kind, profile, cfg, data)
+        active = data if swlib.current_catalogue(data) else {}
+        model, effort, where = effective(name, kind, profile, cfg, active)
         model = model or "client default"
-        entry = model_entry(data, model) or {}
+        entry = model_entry(active, model) or {}
         rows.append({"account": label(name, profile), "name": name, "kind": kind,
                      "model": model,
                      "effort": effort or entry.get("default_effort") or (
                          split_effort(model)[1] if kind in ("antigravity", "cursor") else None),
-                     "where": where, "first": data.get("top"), "default": data.get("default"),
+                     "where": where, "first": active.get("top"), "default": active.get("default"),
+                     "historical": bool(data.get("models") and not active),
                      "pinned": bool(profile.get("model") or profile.get("effort")),
-                     "levels": efforts_for(kind, data, model),
-                     "aliases": data.get("aliases"),
+                     "levels": efforts_for(kind, active, model),
+                     "aliases": active.get("aliases"),
                      "count": len(data.get("models") or []),
                      "checked": data.get("checked_at"), "error": data.get("error")})
     return rows
@@ -906,6 +909,8 @@ def _set_model(cfg_path, name, model, effort=None):
         swlib.write_json_atomic(cfg_path, cfg)
         return "%s now follows the client settings." % label(name, target)
     data = load(name)
+    if not swlib.current_catalogue(data):
+        data = {}
     if data.get("models") and offered(kind, data, model) is False:
         raise SystemExit("models.py: %s is not on %s's list. Refresh with models %s --refresh." %
                          (model, name, name))

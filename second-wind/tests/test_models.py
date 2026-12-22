@@ -262,6 +262,61 @@ class FindingTests(Base):
 
 
 class ReviewFixTests(Base):
+    def test_old_client_errors_do_not_reprint_sessions_or_recommend_switches(self):
+        payload = 'no Claude model answered: default: {"session_id":"PRIVATE","usage":{}}'
+        self.save("primary", models=[{"id": "claude-opus-5-5"}, {"id": "claude-opus-5-6"}],
+                  error=payload, default="claude-opus-5-5", newest={"opus": "claude-opus-5-6"},
+                  fetched_at=int(self.now - 4 * 86400))
+        findings = self.found("Work Claude")
+        self.assertEqual([item["code"] for item in findings], ["model-list"])
+        row = next(r for r in models.summary_rows(self.cfg) if r["name"] == "primary")
+        self.assertTrue(row["historical"])
+        self.assertEqual(row["model"], "client default")
+        self.assertNotIn("PRIVATE", json.dumps([findings, row]))
+        self.assertIn("sign-in", findings[0]["what"])
+        self.assertEqual(swlib.live_model_menu("primary"), [])
+
+    def test_probe_only_reports_the_model_refusal_and_drops_client_payload(self):
+        def probe(*args):
+            text = '[claude-code:unrecognized_model] ' if args[-1] == "opus" else ""
+            raise ValueError(text + '{"session_id":"PRIVATE"}')
+        with mock.patch.object(models, "claude_probe", side_effect=probe):
+            answers, errors = models._probe_all("claude", {}, str(self.home), ["opus", "haiku"])
+        self.assertEqual(answers, {})
+        self.assertNotIn("PRIVATE", json.dumps(errors))
+        self.assertFalse(models.offered("claude", {"alias_errors": errors}, "opus"))
+        self.assertIsNone(models.offered("claude", {"alias_errors": errors}, "haiku"))
+
+    def test_no_raw_client_json_in_the_model_cache_after_a_failure(self):
+        with mock.patch.dict(models.READERS, {"grok": mock.Mock(
+                side_effect=ValueError('{"session_id":"PRIVATE", "usage":4}'))}):
+            record = models.refresh_one("grok", "grok", {}, self.cfg, str(self.home))
+        self.assertNotIn("PRIVATE", Path(swlib.models_path("grok")).read_text())
+        self.assertIn("sign-in", record["error"])
+
+    def test_a_cli_probe_is_not_a_native_picker_promise(self):
+        for age in (300, 86401):
+            self.save("primary", models=[{"id": "claude-opus-5-5"}, {"id": "claude-opus-5-6"}],
+                      default="claude-opus-5-5", newest={"opus": "claude-opus-5-6"},
+                      fetched_at=int(self.now - age))
+            findings = self.found("Work Claude")
+            if age == 300:
+                self.assertIn("CLI probe", findings[0]["what"])
+                self.assertIn("picker", findings[0]["what"])
+                self.assertIn("models primary --refresh", findings[0]["fix"])
+            else:
+                self.assertFalse(findings)
+
+    def test_old_lists_remain_readable_without_overriding_a_current_selection(self):
+        self.save("codex", models=[{"id": "gpt-old"}], default="gpt-old", fetched_at=123456)
+        self.assertEqual(swlib.live_model_menu("codex"), [])
+        self.assertEqual(models.load("codex")["default"], "gpt-old")
+        models.set_model(str(self.home / "config.json"), "codex", "gpt-new")
+        row = next(r for r in models.summary_rows(swlib.load_config()) if r["name"] == "codex")
+        self.assertTrue(row["historical"])
+        self.assertEqual(row["model"], "gpt-new")
+        self.assertIsNone(row["default"])
+
     def test_reset_removes_only_our_overrides_and_leaves_client_settings_alone(self):
         self.cfg["codex"].update(model="gpt-a", effort="medium")
         self.write_cfg()

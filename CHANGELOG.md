@@ -28,7 +28,9 @@
   Claude Code can show its native model menu and update notices without a
   model request. Testing exact IDs with `--probe-claude` uses allowance.
   Second Wind's optional picker preserves native choices and leaves a custom
-  picker alone.
+  picker alone. Failed or old catalogues stay available for inspection
+  without supplying current defaults. Past CLI replies and the interactive
+  picker's update requirements appear separately.
 * Antigravity uses the client's structured usage output where available.
   Independent homes, counters and login checks work across named profiles.
   The summary and Claude panel include named accounts.

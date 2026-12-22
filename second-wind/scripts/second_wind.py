@@ -835,6 +835,8 @@ def model_choice(profile, args):
                 data, age = local, time.time() - local["fetched_at"]
         except (ValueError, OSError, KeyError, TypeError, AttributeError):
             pass
+    if not swlib.current_catalogue(data):
+        data = {}
     current, level, _ = models.effective(name, kind, profile, cfg, data)
     actual = model or current
     recent = data if -60 <= age <= models.LIST_TTL and not data.get("error") else {}
@@ -1906,6 +1908,8 @@ def command_models(args):
             if menu["requires_update"]:
                 print("  Update Claude Code first  " + ", ".join(menu["requires_update"]))
         if selected:
+            if row["historical"]:
+                print("  Historical IDs only. Check availability before choosing one.")
             for model in row["models"]:
                 mark = "*" if model["id"] == row["model"] else " "
                 levels = model.get("efforts") or model.get("family_efforts") or []

@@ -127,6 +127,9 @@ reader folder. It never selects a model or answers a trust prompt. Labels that
 need a newer client appear separately. A partial menu may omit entries.
 `--json` keeps the visible labels under `menu`. The `models` list and its
 `refreshed` flag describe exact IDs previously verified with actual requests.
+A previous CLI reply can coexist with a native picker update notice. Failed
+refreshes and lists at least seven days old leave the saved IDs available for
+inspection as `historical`. They do not supply current defaults or switch advice.
 
 Only opt in to `models NAME --refresh --probe-claude` when you want to spend
 Claude allowance on test prompts. The advanced `models.probe_claude` setting
