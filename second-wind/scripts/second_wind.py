@@ -82,7 +82,7 @@ def load_config() -> dict[str, Any]:
     try:
         data = json.loads(path.read_text())
     except FileNotFoundError as exc:
-        raise WindError(f"not configured: {path} does not exist") from exc
+        raise WindError(f"not configured: {path} does not exist. Run second-wind start for setup.") from exc
     except (OSError, json.JSONDecodeError) as exc:
         raise WindError(f"cannot read valid configuration from {path}: {exc}") from exc
     return normalise_config(data)
@@ -229,6 +229,17 @@ def auth_status(profile: dict[str, Any], *, inspect=True) -> dict[str, Any]:
         return _sibling("muse").identity(profile)
     if kind != "claude":
         return other_auth_status(profile, kind, inspect=inspect)
+    result = claude_sign_in(profile)
+    expected = profile["expected_email"].casefold()
+    actual = str(result.get("email") or "").casefold()
+    if actual != expected:
+        raise WindError(
+            f"Claude profile identity mismatch: expected {profile['expected_email']}, got {result.get('email') or 'unknown'}"
+        )
+    return result
+
+
+def claude_sign_in(profile):
     proc = subprocess.run(
         [claude_binary(), "auth", "status", "--json"],
         env=clean_env(profile),
@@ -251,12 +262,6 @@ def auth_status(profile: dict[str, Any], *, inspect=True) -> dict[str, Any]:
     if result.get("authMethod") != "claude.ai":
         raise WindError(
             f"Claude profile uses {result.get('authMethod') or 'unknown auth'}, not claude.ai subscription authentication"
-        )
-    expected = profile["expected_email"].casefold()
-    actual = str(result.get("email") or "").casefold()
-    if actual != expected:
-        raise WindError(
-            f"Claude profile identity mismatch: expected {profile['expected_email']}, got {result.get('email') or 'unknown'}"
         )
     return result
 
@@ -792,7 +797,7 @@ def preview_run(args, profile, config, workspace, mode, timeout, selected, level
     elif mode == "work":
         print("Work can modify files. " + ("Codex uses workspace-write." if kind == "codex" and
               profile.get("full_access") is not True else "This account runs with elevated permissions."))
-    if name in ROLE_NAMES and config.get("version") == 4 and swlib.spent(name, cfg=config):
+    if swlib.spent(swlib.reading_key(name, config), cfg=config):
         print("The last reading shows this account is out of allowance.")
     print("Offline preview only. No sign-in checked, no prompt sent and no exchange written.")
     return 0
@@ -849,6 +854,30 @@ def command_run(args: argparse.Namespace) -> int:
     metadata = Path(args.session_result).expanduser() if args.session_result else None
     if metadata and (os.path.lexists(metadata) or not metadata.parent.is_dir()):
         raise WindError("--session-result needs a new file in an existing directory. Nothing sent.")
+    # A cached, explicitly observed identity/plan change blocks delegation.
+    role = profile.get("_role", args.account)
+    if config.get("version") == 4 and role in swlib.enabled_roles(config):
+        # A plan that changed under the same sign-in is accepted, and said.
+        for change in swlib.settle_plans(config):
+            print(f"second-wind: {change['label']} {swlib.plan_change_words(change)}; "
+                  "now expected.", file=sys.stderr)
+        drift = swlib.identity_drift(role, config)
+        if drift:
+            raise WindError(f"{role} sign-in changed: {drift}; restore it or explicitly repin it")
+    cache = swlib.reading_key(role, config)
+    if not args.ignore_usage and swlib.spent(cache, cfg=config):
+        usage = swlib.load_usage(cache)
+        pin = profile.get("expected_email")
+        observed = usage.get("account")
+        if not pin or not observed or pin.casefold() == str(observed).casefold():
+            note = swlib.spent_reset_note("codex" if kind == "codex" else role, usage)
+            if cache == role:
+                refresh_usage(profile, [role])
+            print(f"second-wind: {profile['label']} has no allowance left on its last reading"
+                  f"{' (' + note + ')' if note else ''}; nothing sent. "
+                  "Choose another account, or pass --ignore-usage if the reading is wrong.",
+                  file=sys.stderr)
+            return EXIT_OUT_OF_ALLOWANCE
     status = auth_status(profile, inspect=False)
     command = [client_binary(profile)]
     if kind == "claude":
@@ -913,27 +942,6 @@ def command_run(args: argparse.Namespace) -> int:
         else:
             command += ["--reasoning-effort" if kind == "grok" else "--effort", effort]
 
-    # A cached, explicitly observed identity/plan change blocks delegation.
-    role = profile.get("_role", args.account)
-    if config.get("version") == 4 and role in ROLE_NAMES:
-        # A plan that changed under the same sign-in is accepted, and said.
-        for change in swlib.settle_plans(config):
-            print(f"second-wind: {change['label']} {swlib.plan_change_words(change)}; "
-                  "now expected.", file=sys.stderr)
-        drift = swlib.identity_drift(role, config)
-        if drift:
-            raise WindError(f"{role} sign-in changed: {drift}; restore it or explicitly repin it")
-        # A reading still worth showing that says nothing is left. Sending
-        # anyway costs the caller a failed run to learn what is already known.
-        if not getattr(args, "ignore_usage", False) and swlib.spent(role, cfg=config):
-            usage = swlib.load_usage(role)
-            note = swlib.spent_reset_note(role, usage)
-            refresh_usage(profile, [role])
-            print(f"second-wind: {profile['label']} has no allowance left on its last reading"
-                  f"{' (' + note + ')' if note else ''}; nothing sent. "
-                  "Choose another account, or pass --ignore-usage if the reading is wrong.",
-                  file=sys.stderr)
-            return EXIT_OUT_OF_ALLOWANCE
     # Reserve a private record before spending allowance. A failed worker or
     # empty final message must be recorded with the same exit code we return.
     path = exchange_path(config, args.account, workspace)
@@ -1066,9 +1074,10 @@ def command_run(args: argparse.Namespace) -> int:
         print(f"second-wind: {profile['label']} is out of allowance (exit {EXIT_OUT_OF_ALLOWANCE}); "
               "choose another account", file=sys.stderr)
     print(f"second-wind: exchange {path}", file=sys.stderr)
-    if config.get("version") == 4 and role in ROLE_NAMES:
+    if config.get("version") == 4 and role in swlib.enabled_roles(config):
         # A run that found the account empty is news whatever the last reading said.
-        refresh_usage(profile, [role, "primary"], always=[role] if out_of_allowance else [])
+        roles = [role] + (["primary"] if "primary" in swlib.enabled_roles(config) else [])
+        refresh_usage(profile, roles, always=[role] if out_of_allowance else [])
     if kind == "antigravity" and os.environ.get("SW_NO_REFRESH") != "1":
         reader = Path(__file__).resolve().with_name("antigravity-usage.py")
         with open(os.devnull, "w") as sink:
@@ -1839,6 +1848,8 @@ def parser() -> argparse.ArgumentParser:
     scripts_dir = str(Path(__file__).resolve().parent)
     if scripts_dir not in sys.path:
         sys.path.insert(0, scripts_dir)
+    from onboarding import add_commands
+    add_commands(commands, release)
     from bot_bridge import add_parser
     add_parser(commands)
     from muse import add_parser as add_muse
@@ -1849,7 +1860,7 @@ def parser() -> argparse.ArgumentParser:
 def main() -> int:
     os.umask(0o077)
     try:
-        args = parser().parse_args()
+        args = parser().parse_args(sys.argv[1:] or ["start"])
         return args.handler(args)
     except (WindError, OSError, subprocess.SubprocessError, ValueError) as exc:
         print(f"second-wind: {exc}", file=sys.stderr)

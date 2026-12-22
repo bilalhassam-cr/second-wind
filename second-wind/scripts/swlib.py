@@ -57,7 +57,7 @@ STATUS_KINDS = ("ok", "login", "nologin", "trust", "parser", "failed", "none")
 def sw_home():
     """Where the runtime state lives. SW_HOME is read every call so a test can
     point the whole library at a temporary directory."""
-    return os.environ.get("SW_HOME") or os.path.join(HOME, ".second-wind")
+    return os.path.expanduser(os.environ.get("SW_HOME") or os.path.join(HOME, ".second-wind"))
 
 
 # Convenience for scripts that want the constant. Functions above are the
@@ -71,6 +71,11 @@ def config_path():
 
 def usage_path(role):
     return os.path.join(sw_home(), "usage-%s.json" % role)
+
+
+def reading_key(name, cfg=None):
+    """Keep named account readings separate from legacy roles with the same name."""
+    return name if name in enabled_roles(cfg) else "named-" + name
 
 
 def status_path(role):
@@ -165,17 +170,13 @@ def thresholds(cfg=None):
 
 
 def enabled_roles(cfg=None):
-    """The roles this machine is configured to use. Primary is in whenever any
-    role is: a config that holds only named accounts, which is what a
-    Codex-only setup looks like, has no primary and must not be shown one."""
+    """Count the primary Claude profile only when one is actually configured."""
     cfg = load_config() if cfg is None else cfg
     if not cfg:
         return []
     workers = [role for role in WORKER_ROLES
                if (cfg.get(role) or {}).get("enabled") is True]
-    if not workers and not isinstance(cfg.get("primary"), dict):
-        return []
-    return ["primary"] + workers
+    return (["primary"] if isinstance(cfg.get("primary"), dict) else []) + workers
 
 
 def reading_enabled(role, cfg=None):
@@ -1526,8 +1527,8 @@ def spent_windows(role, usage, now=None):
 
     Exactly used up: 99.6% is not, whatever it rounds to for display. And a
     window whose reset time has passed is not either, because the allowance
-    came back at that moment even though nobody has read it yet. Cursor and a
-    monthly-only Codex plan have no such windows and are never refused here.
+    came back at that moment even though nobody has read it yet. A Codex
+    month counts only when it is the sole window and has a known reset.
     """
     now = time.time() if now is None else now
     read_at = number(usage.get("cached_at")) or now
@@ -1540,6 +1541,13 @@ def spent_windows(role, usage, now=None):
         if resets is not None and now >= resets:
             continue
         full.append(key)
+    extra = usage.get("extra")
+    if (isinstance(extra, dict) and usage.get("worker") == "codex"
+            and usage.get("five_hour_pct") is None and usage.get("seven_day_pct") is None
+            and number(extra.get("monthly_pct")) == 100):
+        resets = _window_reset(extra, "monthly", read_at)
+        if resets and resets > now:
+            full.append("monthly")
     return full
 
 

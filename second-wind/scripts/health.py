@@ -199,7 +199,7 @@ def role_findings(role, cfg, now):
     last_good = swlib.number(usage.get("cached_at")) or 0
     count, first = failure_streak(role, last_good)
     lasting = " (%d failed readings since %s)" % (count, day(first)) if count > 1 else ""
-    if kind == "ok" or (kind == "none" and state in ("fresh", "stale")):
+    if kind in ("ok", "none") and state in ("fresh", "stale"):
         if swlib.spent(role, usage, now=now, cfg=cfg):
             note = swlib.spent_reset_note(role, usage)
             out.append({"level": NOTE, "code": "spent", "who": label,
@@ -407,7 +407,9 @@ def report(cfg=None, now=None, deep=True):
     found = findings(cfg, now, deep)
     fixes = [item for item in found if item["level"] == FIX]
     notes = [item for item in found if item["level"] == NOTE]
-    if not found:
+    if not found and not swlib.enabled_roles(cfg):
+        lines = ["No cached faults found. Use status to verify the configured sign-ins."]
+    elif not found:
         lines = ["Second Wind is healthy. Nothing needs you."]
     else:
         lines = ["Second Wind health: %s." % ", ".join(part for part in (
@@ -519,22 +521,41 @@ def main(argv=None):
     ap.add_argument("--quick", action="store_true",
                     help="state files only: skip the timer and client-version checks")
     ap.add_argument("--models", action="store_true",
-                    help="also print each account's model, newest model and thinking levels")
+                    help="include each account's model and supported thinking levels")
     a = ap.parse_args(argv)
-    cfg = swlib.load_config()
-    if cfg:
-        swlib.settle_plans(cfg)
-    if a.tidy and cfg:
-        print("Removed %d surplus files. Originals and the newest %d backups of each "
-              "file were kept." % (tidy(cfg), swlib.BACKUPS_KEPT))
-    lines, found = report(cfg, deep=not a.quick)
+    import second_wind as sw
+    removed = 0
+    details = {}
+    try:
+        cfg = swlib.load_config()
+        checked = sw.load_config()
+        if not checked["accounts"]:
+            raise sw.WindError("No enabled accounts. Run second-wind start.")
+        for name in checked["accounts"]:
+            sw.account(checked, name)
+        for name in checked["aliases"]:
+            sw.account(checked, name)
+    except (sw.WindError, ValueError, OSError) as exc:
+        found = [{"level": FIX, "code": "configuration", "who": "Second Wind",
+                  "what": str(exc), "fix": "Run second-wind start. Check config.json before changing it."}]
+        lines = ["Second Wind needs setup or configuration repair.", str(exc)]
+    else:
+        if a.tidy:
+            removed = tidy(cfg)
+        lines, found = report(cfg, deep=not a.quick)
+        if a.models:
+            import models
+            details["models"] = models.summary_rows(cfg)
+        if a.tidy:
+            details["removed"] = removed
+            lines.insert(0, "Removed %d surplus files. Originals and the newest %d backups of each "
+                         "file were kept." % (removed, swlib.BACKUPS_KEPT))
     if a.json:
         print(json.dumps({"healthy": not any(item["level"] == FIX for item in found),
-                          "findings": found}, indent=2))
+                          "findings": found, **details}, indent=2))
     else:
         print("\n".join(lines))
-        if a.models and cfg:
-            import models
+        if "models" in details:
             print("\nMODELS")
             print("\n".join("  " + line for line in models.print_report(cfg)))
     return 1 if any(item["level"] == FIX for item in found) else 0

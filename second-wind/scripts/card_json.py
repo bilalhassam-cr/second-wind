@@ -87,7 +87,8 @@ def windows(role, kind, usage):
     if role == "cursor":
         add("Month", swlib.pool(usage, "included_pct"), None, extra.get("resets"), 720)
     elif kind == "monthly":
-        add("Month", swlib.pool(usage, "monthly_pct"), None, extra.get("monthly_resets"), 720)
+        add("Month", swlib.pool(usage, "monthly_pct"), extra.get("monthly_resets_at"),
+            extra.get("monthly_resets"), 720)
     else:
         add("5-hour", usage.get("five_hour_pct"), usage.get("five_hour_resets_at"),
             usage.get("five_hour_resets"), 5)
