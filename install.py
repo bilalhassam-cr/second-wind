@@ -231,7 +231,7 @@ def refresh_existing_readers(skill):
     if folder.is_symlink():
         print("Skipped a linked reader directory. Check the runtime location before refreshing.", file=sys.stderr)
         return False
-    if not any((folder / name).is_file() for name in ("usage-refresh.sh", "swlib.py", "claude-usage.py")):
+    if not folder.is_dir():
         return False
     result = subprocess.run([sys.executable, "-I", str(skill / "scripts/swlib.py"),
                              "--sync-runtime", str(skill)], capture_output=True, text=True)

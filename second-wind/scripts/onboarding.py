@@ -419,6 +419,10 @@ def overview(release):
             "available": [kind for kind in CLIENTS if installed(kind, {})],
             "legacy": (Path.home() / ".codex-wind/config.json").is_file(),
             "commands": []}
+    gaps = swlib.install_gaps()
+    if gaps:
+        page["installation"] = "Missing " + " and ".join(gaps) + ". Re-run the installer for your current hosts."
+        page["commands"].append("update --check")
     now = time.time()
     if sw.config_path().exists():
         raw = swlib.load_config()
@@ -494,6 +498,8 @@ def start(args):
         print(json.dumps(page, indent=2))
         return 0
     print(f"Second Wind {args.release} · local overview")
+    if page.get("installation"):
+        print("  " + page["installation"])
     if page["state"] == "upgrade":
         print("\n" + page["issues"][0])
         print("Preview the upgrade first. It keeps your sign-ins, preferences, hooks and history.")

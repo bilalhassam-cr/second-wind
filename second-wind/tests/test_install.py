@@ -74,6 +74,17 @@ class InstallTests(unittest.TestCase):
         self.assertFalse((self.root / "Library/LaunchAgents").exists())
         self.assertFalse((state / "log").exists())
 
+    def test_empty_runtime_folder_is_repaired_only_for_configured_installs(self):
+        state = self.root / ".second-wind"
+        runtime = state / "runtime"
+        runtime.mkdir(parents=True)
+        self.assertEqual(self.install("--codex").returncode, 0)
+        self.assertEqual(list(runtime.iterdir()), [])
+        (state / "config.json").write_text('{"version":4}')
+        self.assertEqual(self.install("--codex").returncode, 0)
+        self.assertTrue((runtime / "codex_client.py").is_file())
+        self.assertFalse((self.root / "Library/LaunchAgents").exists())
+
     def test_new_codex_install_has_metadata_and_a_working_private_launcher(self):
         result = self.install("--codex")
         self.assertEqual(result.returncode, 0, result.stderr)

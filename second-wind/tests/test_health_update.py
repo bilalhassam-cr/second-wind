@@ -336,6 +336,34 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(json.loads((state / "install.json").read_text())["version"], "9999.02.03")
         self.assertEqual((state / "config.json").read_text(), '{"version":4}')
 
+    def test_link_pulled_by_older_updater_can_finish_upgrade_without_a_new_commit(self):
+        self.assertEqual(self.install("--link").returncode, 0)
+        state = self.home / ".second-wind"
+        cli = state / "bin/second-wind"
+        cli.unlink()
+        runtime = state / "runtime"
+        runtime.mkdir()
+        (runtime / "swlib.py").write_text("# earlier version")
+        pending = self.update("--check")
+        self.assertIn("missing command launcher", pending.stdout)
+        self.assertNotIn("scheduled reader files", pending.stdout)
+        config = state / "config.json"
+        config.write_text('{"version":4,"accounts":{}}')
+        start = subprocess.run([sys.executable, str(self.skill / "scripts/second_wind.py"), "start"],
+                               capture_output=True, text=True, env=self.env)
+        self.assertIn("Missing command launcher and scheduled reader files", start.stdout)
+        self.assertIn("update --check", start.stdout)
+        check = self.update("--check")
+        self.assertIn("missing command launcher", check.stdout)
+        self.assertFalse(cli.exists())
+        done = self.update("--yes")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertTrue(self.skill.is_symlink())
+        self.assertTrue(cli.is_file())
+        self.assertTrue((runtime / "codex_client.py").is_file())
+        self.assertEqual(config.read_text(), '{"version":4,"accounts":{}}')
+        self.assertIn("up to date", self.update("--check").stdout)
+
     def test_a_checkout_with_local_changes_is_left_alone(self):
         self.install("--link")
         self.publish("9999.03.03", "Third change")

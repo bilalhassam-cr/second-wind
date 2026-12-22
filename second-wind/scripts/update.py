@@ -286,10 +286,11 @@ def main(argv=None):
             print("second-wind: %s" % stop, file=sys.stderr)
         return 0 if a.quiet else 2
     stale = stale_copies(source, record)
-    save_check(found["behind"] or len(stale))
+    gaps = swlib.install_gaps()
+    save_check(found["behind"] or len(stale) or int(bool(gaps)))
     if a.quiet:
         return 0
-    if not found["behind"] and not stale:
+    if not found["behind"] and not stale and not gaps:
         print("Second Wind %s is up to date." % installed_version())
         return 0
     if found["behind"]:
@@ -302,6 +303,8 @@ def main(argv=None):
     if stale:
         print("The installed copy for %s is older than its checkout at %s and will be reinstalled."
               % (" and ".join(stale), swlib.tilde(source)))
+    if gaps:
+        print("The install is missing %s. Reinstall to complete the upgrade." % " and ".join(gaps))
     if a.check:
         print('Install with: python3 "%s"' % os.path.abspath(__file__))
         return 0
@@ -329,7 +332,11 @@ def main(argv=None):
         print("second-wind: %s" % stop, file=sys.stderr)
         return 2
     remaining = stale_copies(source, record)
-    save_check(len(remaining))
+    gaps = swlib.install_gaps()
+    save_check(len(remaining) or int(bool(gaps)))
+    if gaps:
+        print("The install is still missing %s." % " and ".join(gaps), file=sys.stderr)
+        return 2
     if remaining:
         print("Some installed files still differ. Check %s." % ", ".join(remaining), file=sys.stderr)
         return 2

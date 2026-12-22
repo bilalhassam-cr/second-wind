@@ -77,6 +77,10 @@ permissions and history. It keeps the previous installed copy under
 `~/.second-wind/backups` and updates an existing usage-reader mirror.
 **Check the default mode** in `start`. An existing work default still permits edits.
 
+If the old updater already pulled 2.0 into a linked checkout, run the installer
+once for your existing hosts. This adds the launcher and repairs reader files.
+`./wind update --check` detects a missing launcher or incomplete reader folder.
+
 * **Version 4 configuration** already works. Use `./wind status` to check
   sign-ins and `./wind models --refresh` to check account-specific catalogues.
 * **Version 2 or 3 configuration** can be previewed with

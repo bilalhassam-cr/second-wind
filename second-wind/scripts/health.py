@@ -361,7 +361,11 @@ def tool_findings(cfg, now, deep):
             out.append({"level": FIX, "code": "mirror-incomplete", "who": "Second Wind",
                         "what": "The scheduled refresh is missing %s, so it cannot run."
                                 % ", ".join(missing),
-                        "fix": "Run `" + script("usage-refresh.sh", "sh") + " --force`, which copies them."})
+                        "fix": "Re-run the installer for the existing hosts to restore the reader files."})
+    if "command launcher" in swlib.install_gaps():
+        out.append({"level": FIX, "code": "launcher-missing", "who": "Second Wind",
+                    "what": "The installed command launcher is missing.",
+                    "fix": "Re-run the installer for the existing hosts or use `./wind update`."})
     try:
         with open(update_check_path()) as handle:
             check = json.load(handle)

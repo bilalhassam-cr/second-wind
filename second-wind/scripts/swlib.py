@@ -1408,6 +1408,35 @@ def runtime_dir():
     return os.path.join(sw_home(), "runtime")
 
 
+def install_gaps():
+    """Detect a linked checkout upgraded by a pre-launcher installer.
+    Ignore unrecorded installs and leave unrelated launchers alone."""
+    try:
+        with open(os.path.join(sw_home(), "install.json")) as handle:
+            record = json.load(handle)
+    except (OSError, ValueError):
+        return []
+    installs = record.get("installs") if isinstance(record, dict) else None
+    if not isinstance(installs, dict):
+        return []
+    for host in ("codex", "claude"):
+        entry = installs.get(host)
+        path = entry.get("path") if isinstance(entry, dict) else None
+        if (isinstance(path, str) and os.path.isabs(path) and os.path.basename(path) == "second-wind"
+                and os.path.isfile(os.path.join(path, "scripts", "second_wind.py"))):
+            break
+    else:
+        return []
+    gaps = []
+    if not os.path.lexists(os.path.join(sw_home(), "bin", "second-wind")):
+        gaps.append("command launcher")
+    folder = runtime_dir()
+    if (os.path.isfile(config_path()) and os.path.isdir(folder) and not os.path.islink(folder)
+            and any(not os.path.isfile(os.path.join(folder, name)) for name in RUNTIME_FILES)):
+        gaps.append("scheduled reader files")
+    return gaps
+
+
 def _runtime_source(skill_dir):
     """The folder to mirror from. Accepts the skill root or the scripts folder
     itself, because setup passes one and usage-refresh.sh passes the other."""
