@@ -861,15 +861,37 @@ class PickerTests(unittest.TestCase):
         self.assertIn("SessionStart", data["hooks"])
         block = data["modelPicker"]
         self.assertIs(block["_second_wind"], True)
-        self.assertIs(block["replaceBuiltInOptions"], True)
+        self.assertIs(block["replaceBuiltInOptions"], False)
         self.assertEqual([row["model"] for row in block["options"]],
-                         ["fable", "opus", "sonnet", "haiku",
-                          "second-wind/personal", "second-wind/codex",
+                         ["second-wind/personal", "second-wind/codex",
                           "second-wind/codex/gpt-6.1-sol/high"])
-        self.assertEqual([row["label"] for row in block["options"][:4]],
-                         ["Fable", "Opus", "Sonnet", "Haiku"])
-        self.assertEqual(block["options"][0]["description"],
-                         picker.describe(self.cfg))
+        self.assertTrue(block["options"][0]["description"].startswith("5h 1% · 7d 10%"))
+
+    def test_refresh_keeps_custom_picker_and_symlinked_settings(self):
+        theirs = {"options": [{"model": "opus", "label": "Their own"}]}
+        swlib.write_json_atomic(self.settings, {"modelPicker": theirs})
+        self.assertIn("left alone", picker.apply(self.cfg))
+        with open(self.settings) as handle:
+            self.assertEqual(json.load(handle), {"modelPicker": theirs})
+        os.rename(self.settings, self.settings + ".shared")
+        os.symlink(self.settings + ".shared", self.settings)
+        self.assertIn("symlink", picker.apply(self.cfg))
+        self.assertTrue(os.path.islink(self.settings))
+
+    def test_no_routes_means_no_custom_block(self):
+        picker.apply(self.cfg)
+        for name in ("secondary", "codex"):
+            self.cfg[name]["enabled"] = False
+        self.assertIn("removed", picker.apply(self.cfg))
+        self.assertIn("no connected routes", picker.apply(self.cfg))
+        with open(self.settings) as handle:
+            self.assertNotIn("modelPicker", json.load(handle))
+
+    def test_duplicate_labels_cannot_mix_usage(self):
+        self.cfg["secondary"]["label"] = self.cfg["primary"]["label"]
+        self.reading("primary", 2, 16)
+        self.reading("secondary", 1, 10)
+        self.assertTrue(picker.route_rows(self.cfg)[0]["description"].startswith("5h 1%"))
 
     def test_a_backup_is_taken_before_the_first_edit(self):
         self.reading("primary", 2, 16)

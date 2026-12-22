@@ -44,7 +44,7 @@ store credentials in these files. `setup.py --show` contains private metadata.
 | `refresh.interval_minutes` | How old a reading may be before it counts as stale. Default 15. Also the launchd interval. |
 | `refresh.workdir` | `~/.second-wind/workdir`, created empty by setup and pre-trusted for each Claude profile and for Codex. The readers start here so a trust modal cannot block them. |
 | `refresh.launchd` | Whether the scheduled refresh agent is installed. macOS only. |
-| `refresh.model_picker` | Whether the `/model` rows are relabelled with the live figures. Setup only records the choice; the refresh writes the `modelPicker` key itself, marked as ours so uninstall can remove it. |
+| `refresh.model_picker` | Whether the refresh adds route rows with account figures to `/model`. It keeps built-in models visible, marks its own `modelPicker` block and skips existing custom pickers. |
 | `refresh.usage_panel` | Whether the usage pop-up mod is listed in the primary profile's `CLAUDE_CODE_PLUGIN_DIRS`. On by default; only our own entry in that list is ever added or removed. |
 | `refresh.cursor` | Whether the Cursor usage reader runs. False for an API-key sign-in. |
 | `picker.routes` | Optional extra Claude Code routing IDs, e.g. `second-wind/codex/MODEL/LEVEL` with verified values. Use `--picker-routes id,id`. Disconnected workers are omitted. |

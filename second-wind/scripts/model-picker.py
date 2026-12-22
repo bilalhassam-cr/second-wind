@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Put the account readings into the primary profile's model picker.
 
-Claude Code can show a description under each model in the picker. When
-`refresh.model_picker` is on, second-wind writes one row per alias with the
-current usage in the description, so the figures are visible at the moment a
-model is chosen.
+An opted-in refresh adds a row for each route alongside Claude Code's
+built-in options. Each route carries the destination's usage. The client
+keeps its current model names, defaults and update notices.
 
 Turning the setting off only stops the refresh rewriting the rows. Removing a key
 that is already there is a separate act: `--off` here, or `setup.py --write
@@ -26,7 +25,6 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import swlib  # noqa: E402
 
-ALIASES = ("fable", "opus", "sonnet", "haiku")
 LIMIT = 90
 ROUTE_SUFFIX = " · picking this routes the next tasks there"
 # The brief's own wording, cut to something that fits a picker row.
@@ -83,18 +81,6 @@ def describe(cfg=None):
     return compact(swlib.brief_lines(cfg))
 
 
-def account_figures(worker, cfg):
-    """The figures for one account, for a routing row's description. Taken from
-    the same brief lines the alias rows use, so a row can never show a figure
-    the brief has already called dead."""
-    label = swlib.role_label(worker, cfg)
-    for line in swlib.brief_lines(cfg):
-        name, _, rest = line.partition(": ")
-        if name == label:
-            return figures(rest)
-    return "no reading"
-
-
 def route_rows(cfg):
     """One row per enabled worker, then any extra ids from `picker.routes`.
 
@@ -104,6 +90,10 @@ def route_rows(cfg):
     than shown, since picking it could only ever be refused.
     """
     enabled = [role for role in swlib.enabled_roles(cfg) if role != "primary"]
+    # Key by role, because two profiles may share the same label. Each
+    # reading is needed once even with several routes per profile.
+    readings = {role: figures(swlib.usage_summary(role, cfg=cfg))
+                for role in enabled}
     ids = [swlib.route_id(role) for role in enabled]
     extra = (cfg.get("picker") or {}).get("routes")
     for entry in extra if isinstance(extra, list) else []:
@@ -121,18 +111,16 @@ def route_rows(cfg):
         # sentence saying what picking it does.
         room = LIMIT - len(ROUTE_SUFFIX)
         rows.append({"model": ident, "label": "Route: " + label,
-                     "description": account_figures(route["worker"], cfg)[:room]
+                     "description": readings[route["worker"]][:room]
                      + ROUTE_SUFFIX})
     return rows
 
 
-def picker_block(description, cfg=None):
+def picker_block(cfg):
     return {
         "_second_wind": True,
-        "replaceBuiltInOptions": True,
-        "options": [{"model": alias, "label": alias.capitalize(),
-                     "description": description} for alias in ALIASES]
-        + route_rows(swlib.load_config() if cfg is None else cfg),
+        "replaceBuiltInOptions": False,
+        "options": route_rows(cfg),
     }
 
 
@@ -158,6 +146,8 @@ def apply(cfg=None, on=None):
     if not config_dir:
         return "no primary profile is configured, so nothing was written."
     path = os.path.join(swlib.expand(config_dir), "settings.json")
+    if os.path.islink(path):
+        return "%s is a symlink, so it was left alone." % swlib.tilde(path)
     data = read_settings(path)
     if data is None:
         return "%s is not valid JSON, so it was left alone." % swlib.tilde(path)
@@ -166,26 +156,27 @@ def apply(cfg=None, on=None):
 
     current = data.get("modelPicker")
     ours = isinstance(current, dict) and current.get("_second_wind") is True
-    if not on:
-        if not ours:
-            return "the model picker is off and nothing of ours was there."
-        swlib.backup_once(path)
-        data.pop("modelPicker")
-        swlib.write_json_atomic(path, data, mode=0o600)
-        return "removed the model picker from %s." % swlib.tilde(path)
-
-    block = picker_block(describe(cfg), cfg)
-    if current == block:
+    if "modelPicker" in data and not ours:
+        return "the existing model picker belongs to someone else and was left alone."
+    block = picker_block(cfg) if on else None
+    remove = not block or not block["options"]
+    if remove and not ours:
+        return ("no connected routes, so the native model picker was left alone." if on
+                else "the model picker is off and nothing of ours was there.")
+    if not remove and current == block:
         return "the model picker already says this."
-    # This runs from a timer, against a file Claude Code and its user also
-    # write. If it changed since it was read, somebody else's edit is in it and
-    # ours can wait for the next refresh.
-    if read_settings(path) != data:
+    # Claude Code and the user can also write this file between refreshes.
+    if os.path.islink(path) or read_settings(path) != data:
         return "%s changed while it was being read, so it was left alone." % swlib.tilde(path)
-    swlib.backup_once(path, stamped=False)
-    data["modelPicker"] = block
+    swlib.backup_once(path, stamped=remove)
+    if remove:
+        data.pop("modelPicker")
+    else:
+        data["modelPicker"] = block
     swlib.write_json_atomic(path, data, mode=0o600)
-    return "model picker: %s" % block["options"][0]["description"]
+    if remove:
+        return "removed the model picker from %s." % swlib.tilde(path)
+    return "model picker: %d routing rows alongside built-in options." % len(block["options"])
 
 
 def main():

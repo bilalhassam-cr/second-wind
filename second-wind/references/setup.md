@@ -199,9 +199,9 @@ Do not run a full rewrite to repair a single account.
   is refreshed on installation if one exists.
 * `--usage-panel on|off` is also available by itself. It manages only the
   plugin's own entry in `CLAUDE_CODE_PLUGIN_DIRS` for the primary profile.
-* `--model-picker on` opts into rewriting the primary `modelPicker` rows
-  in Claude Code. It replaces built-in options and writes only when figures
-  change. The `_second_wind` marker identifies owned rows. Remove them with
+* `--model-picker on` adds routes with usage figures alongside Claude Code’s
+  own model list and update notices. A refresh leaves a custom `modelPicker`
+  or symlinked settings file alone. Remove Second Wind’s own rows with
   `python3 "$SW/scripts/model-picker.py" --off`. See [routing](routing.md).
 * `--field-notes on` opts into local diagnostics. Avoid private details in
   manual notes. Review all reports before sharing.

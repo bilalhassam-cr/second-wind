@@ -1715,9 +1715,11 @@ def cmd_check():
             want = (cfg.get("refresh") or {}).get("model_picker") is True
             if not want:
                 row("model picker", "off")
+            elif "modelPicker" in data and not ours:
+                row("model picker", "custom picker preserved, routing rows skipped")
             else:
-                row("model picker", "on, labels written" if ours else
-                    "on, no labels written yet (the next refresh writes them)")
+                row("model picker", "on, routes written" if ours else
+                    "on, the next refresh adds connected routes")
             panel_on = (cfg.get("refresh") or {}).get("usage_panel") is True
             panel_in = usage_panel_installed(data)
             if not panel_on:

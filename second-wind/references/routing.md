@@ -130,4 +130,6 @@ session's route the same way.
 as well. The switch is refused on purpose: the session keeps its model and the
 next tasks go to that worker through the runner, scoped to that session. Picking
 any normal model clears that session's route and leaves every other one alone.
-`--model-picker on` adds the rows, and `--picker-routes` adds parameterised ones.
+`--model-picker on` adds route rows alongside the built-in models, and
+`--picker-routes` adds parameterised ones. Existing custom pickers are left
+alone. In that case type the route directly or use `/second-wind`.

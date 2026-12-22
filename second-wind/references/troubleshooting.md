@@ -391,10 +391,11 @@ because it could not have been answered on that model either.
 
 ## The model picker rows are wrong or stale
 
-The rows are written by the refresh, so they are as old as the last reading. They
-appear only with `--model-picker on`, and the key carries a `_second_wind` marker
-so nothing else in `settings.json` is touched. `model-picker.py --print` shows the
-line without writing it, and `model-picker.py --off` removes the key.
+The refresh adds routing rows with the most recent reading when you opt in
+with `--model-picker on`. The first 2.0 refresh restores built-in models and
+update notices for existing users. It skips a custom `modelPicker` without
+the `_second_wind` marker and skips symlinked settings. `model-picker.py --print`
+shows a compact usage summary. `model-picker.py --off` removes our own key.
 
 Setting `--model-picker off` at `--write` stops the refresh rewriting the rows
 and removes the key when it carries our marker. `model-picker.py --off` does the

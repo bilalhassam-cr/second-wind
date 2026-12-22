@@ -66,8 +66,8 @@ Do not "simplify" these away; each cost real debugging time.
   list back on exit, dropping a trust entry written under it. Restart, then check.
 - Claude Code reads `settings.json` at session start. Hooks, the status line and
   the picker rows only appear in the next session.
-- The `modelPicker` key is only ever removed when it carries our `_second_wind`
-  marker, and it needs `replaceBuiltInOptions` to show our rows.
+- Manage only a `modelPicker` key with the `_second_wind` marker. Keep
+  `replaceBuiltInOptions` false to preserve native models and update notices.
 - Never set `XAI_API_KEY` for Grok Build; it bills the separate developer API.
 - Cursor's `--trust` is not read-only, and its installer takes the `agent` name.
 - macOS has no `timeout(1)`; the runner has its own watchdog.
