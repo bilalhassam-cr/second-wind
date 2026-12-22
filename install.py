@@ -150,7 +150,8 @@ def install(source, parent, link, harness=None, keep_previous=True):
             shutil.copytree(source, stage, ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '.DS_Store',
                                                                          'node_modules', '.env', '.git'))
             for item in (stage / 'scripts').rglob('*'):
-                if item.is_file() and (item.suffix == '.sh' or item.name == 'setup.py' or item.parent.name == 'hooks'):
+                if item.is_file() and (item.suffix == '.sh' or item.name in ('setup.py', 'second_wind.py')
+                                      or item.parent.name == 'hooks'):
                     item.chmod(item.stat().st_mode | 0o111)
         backup = Path(temporary) / 'previous'
         if updated:
@@ -225,10 +226,12 @@ def launcher(skills, remove=False):
 def refresh_existing_readers(skill):
     """Update the existing private mirror without starting a reader or timer."""
     folder = state_dir() / "runtime"
-    if not (state_dir() / "config.json").is_file() or not (folder / "usage-refresh.sh").is_file():
+    if not (state_dir() / "config.json").is_file():
         return False
     if folder.is_symlink():
         print("Skipped a linked reader directory. Check the runtime location before refreshing.", file=sys.stderr)
+        return False
+    if not any((folder / name).is_file() for name in ("usage-refresh.sh", "swlib.py", "claude-usage.py")):
         return False
     result = subprocess.run([sys.executable, "-I", str(skill / "scripts/swlib.py"),
                              "--sync-runtime", str(skill)], capture_output=True, text=True)

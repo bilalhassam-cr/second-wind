@@ -229,22 +229,41 @@ def installed_version():
 
 
 def reinstall(source, record):
-    """Reinstall every copied install from the updated checkout. A linked one
-    is already the checkout. Returns the lines to print."""
-    lines = []
+    """Let the incoming installer handle links, copies, launcher and readers.
+
+    The running module belongs to the previous version. Its list of reader
+    files can already be obsolete by the time the checkout fast-forwards.
+    """
+    targets, lines = {}, []
+    skill = os.path.realpath(os.path.join(source, "second-wind"))
     for harness, entry in sorted(known_installs(source, record).items()):
-        path = entry.get("path") or ""
-        if entry.get("link") or os.path.islink(path):
-            lines.append("%s is linked to the checkout, so it is already up to date." % swlib.tilde(path))
-            continue
-        flag = "--codex" if harness == "codex" else "--claude"
-        where = "--codex-dir" if harness == "codex" else "--claude-dir"
-        done = subprocess.run([sys.executable, os.path.join(source, "install.py"), flag, "--quiet",
-                               where, os.path.dirname(path)], capture_output=True, text=True)
-        if done.returncode:
-            raise Stop("the new version was fetched but %s could not be reinstalled: %s"
-                       % (swlib.tilde(path), done.stderr.strip()[-200:]))
-        lines.append((done.stdout.strip().splitlines() or ["Updated %s" % path])[0])
+        path = entry["path"]
+        if os.path.islink(path):
+            if os.path.realpath(path) != skill:
+                raise Stop("%s points to another checkout. Check the install paths before updating."
+                           % swlib.tilde(path))
+            lines.append("%s is linked to the checkout." % swlib.tilde(path))
+        elif entry.get("link"):
+            if os.path.realpath(path) == skill:
+                continue  # Never copy the source directory into itself.
+            raise Stop("%s is no longer the recorded link. Check the install paths." % swlib.tilde(path))
+        key = "codex" if harness == "codex" else "claude"
+        if key in targets:
+            raise Stop("Several installs use the same host. Update each explicitly with install.sh.")
+        targets[key] = os.path.dirname(path)
+    if not targets:
+        return lines
+    flag = "--both" if len(targets) == 2 else "--" + next(iter(targets))
+    command = [sys.executable, os.path.join(source, "install.py"), flag, "--quiet"]
+    for key, parent in sorted(targets.items()):
+        command.extend(["--" + key + "-dir", parent])
+    done = subprocess.run(command, capture_output=True, text=True)
+    if done.returncode:
+        raise Stop("the new version was fetched but the installer could not finish: %s"
+                   % done.stderr.strip()[-300:])
+    lines.extend(done.stdout.strip().splitlines())
+    if done.stderr.strip():
+        lines.append(done.stderr.strip())
     return lines
 
 
@@ -314,17 +333,10 @@ def main(argv=None):
     if remaining:
         print("Some installed files still differ. Check %s." % ", ".join(remaining), file=sys.stderr)
         return 2
-    try:
-        # The scheduled refresh runs a copy of the readers; bring it along.
-        if os.path.isdir(swlib.runtime_dir()):
-            swlib.sync_runtime(os.path.join(source, "second-wind"))
-    except OSError as exc:
-        print("Updated the skill, but could not refresh the existing reader scripts: %s" % exc, file=sys.stderr)
-        return 2
     print("Updated. Restart Claude Code or Codex to load it.")
     if os.path.exists(os.path.join(swlib.sw_home(), "bridge", "heartbeat.json")) and \
             os.path.exists(os.path.join(swlib.HOME, "Library", "LaunchAgents", "com.second-wind.bot-bridge.plist")):
-        print('The Grok Bot bridge runs its own copy: refresh it with second_wind.py bridge start.')
+        print('The Grok Bot worker runs its own copy. Check bridge status and grokbot doctor before restarting.')
     print('Then check it: python3 "%s"' % os.path.join(SKILL_DIR, "scripts", "health.py"))
     return 0
 

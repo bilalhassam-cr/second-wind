@@ -1428,7 +1428,9 @@ def sync_runtime(skill_dir):
     """
     source = _runtime_source(skill_dir)
     target = runtime_dir()
-    os.makedirs(target, exist_ok=True)
+    if os.path.islink(target):
+        raise OSError("The private reader directory is a link. Check its location before refreshing.")
+    os.makedirs(target, mode=0o700, exist_ok=True)
     os.chmod(target, 0o700)
     result = {"dir": target, "copied": [], "skipped": [], "missing": []}
     if not source or not os.path.isdir(source):

@@ -310,6 +310,32 @@ class UpdateTests(unittest.TestCase):
         self.assertIn("linked to the checkout", result.stdout)
         self.assertEqual((self.skill / "VERSION").read_text().strip(), "9999.02.02")
 
+    def test_mixed_hosts_use_the_incoming_installer_and_its_reader_list(self):
+        self.assertEqual(self.install("--link").returncode, 0)
+        done = subprocess.run([sys.executable, str(self.checkout / "install.py"), "--codex", "--copy"],
+                              capture_output=True, text=True, env=self.env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        state = self.home / ".second-wind"
+        (state / "config.json").write_text('{"version":4}')
+        runtime = state / "runtime"
+        runtime.mkdir()
+        (runtime / "swlib.py").write_text("broken")
+        scripts = self.author / "second-wind/scripts"
+        (scripts / "next_reader.py").write_text("# new reader\n")
+        lib = scripts / "swlib.py"
+        lib.write_text(lib.read_text().replace("RUNTIME_FILES = (", 'RUNTIME_FILES = ("next_reader.py",'))
+        self.publish("9999.02.03", "Update reader dependencies")
+        result = self.update("--yes")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.skill.is_symlink())
+        copy = self.home / ".agents/skills/second-wind"
+        self.assertFalse(copy.is_symlink())
+        self.assertEqual((copy / "VERSION").read_text().strip(), "9999.02.03")
+        self.assertEqual((runtime / "next_reader.py").read_text(), "# new reader\n")
+        self.assertTrue((runtime / "usage-refresh.sh").is_file())
+        self.assertEqual(json.loads((state / "install.json").read_text())["version"], "9999.02.03")
+        self.assertEqual((state / "config.json").read_text(), '{"version":4}')
+
     def test_a_checkout_with_local_changes_is_left_alone(self):
         self.install("--link")
         self.publish("9999.03.03", "Third change")

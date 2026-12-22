@@ -2575,6 +2575,16 @@ class RuntimeMirror(Base):
         self.assertTrue(os.stat(script).st_mode & 0o111)
         self.assertFalse(os.stat(library).st_mode & 0o111)
 
+    def test_a_linked_mirror_is_not_a_private_reader_directory(self):
+        target = os.path.join(self.home, "other")
+        os.mkdir(target)
+        os.chmod(target, 0o755)
+        os.symlink(target, swlib.runtime_dir())
+        with self.assertRaisesRegex(OSError, "link"):
+            swlib.sync_runtime(self.skill)
+        self.assertEqual(os.stat(target).st_mode & 0o777, 0o755)
+        self.assertEqual(os.listdir(target), [])
+
     def test_the_mirror_is_private(self):
         swlib.sync_runtime(self.skill)
         self.assertEqual(os.stat(swlib.runtime_dir()).st_mode & 0o777, 0o700)
