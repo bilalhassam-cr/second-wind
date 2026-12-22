@@ -42,6 +42,9 @@ class ResetEpoch(unittest.TestCase):
     def test_nothing_readable_is_none(self):
         self.assertIsNone(card_json.reset_epoch(None, None, NOW))
         self.assertIsNone(card_json.reset_epoch(None, "soon", NOW))
+        for at, text in [(float("nan"), None), (float("inf"), None), (False, None),
+                         (10 ** 80, None), (None, "99:45"), (None, "Xyz 30")]:
+            self.assertIsNone(card_json.reset_epoch(at, text, NOW))
 
 
 class Windows(unittest.TestCase):
@@ -55,6 +58,13 @@ class Windows(unittest.TestCase):
     def test_a_window_with_no_figure_is_left_out(self):
         usage = {"five_hour_pct": None, "seven_day_pct": 2, "seven_day_resets": "18:34 on 9 Oct"}
         self.assertEqual([w["name"] for w in card_json.windows("codex", "bars", usage)], ["Week"])
+
+    def test_malformed_optional_limits_cannot_hide_valid_windows(self):
+        for extra in ("broken", [], {"model_weeks": 2}, {"model_weeks": {"Example": False}}):
+            for five in (True, "NaN", "Infinity", 200, -1):
+                usage = {"five_hour_pct": five, "seven_day_pct": 22, "extra": extra}
+                rows = card_json.windows("primary", "bars", usage)
+                self.assertEqual([row["pct"] for row in rows], [22])
 
 
 class Antigravity(unittest.TestCase):

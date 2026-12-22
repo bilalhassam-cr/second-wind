@@ -1097,6 +1097,12 @@ def command_run(args: argparse.Namespace) -> int:
         # A run that found the account empty is news whatever the last reading said.
         roles = [role] + (["primary"] if "primary" in swlib.enabled_roles(config) else [])
         refresh_usage(profile, roles, always=[role] if out_of_allowance else [])
+    elif (config.get("version") == 4 and role in swlib.named_readers(config)
+          and os.environ.get("SW_NO_REFRESH") != "1" and (out_of_allowance or not swlib.recently_read(cache))):
+        with open(os.devnull, "w") as sink:
+            subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "usage", role, "--refresh"],
+                             env=swlib.client_env(), stdin=subprocess.DEVNULL, stdout=sink, stderr=sink,
+                             start_new_session=True)
     if kind == "antigravity" and os.environ.get("SW_NO_REFRESH") != "1":
         reader = Path(__file__).resolve().with_name("antigravity-usage.py")
         with open(os.devnull, "w") as sink:

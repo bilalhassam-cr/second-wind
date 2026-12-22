@@ -98,8 +98,11 @@ cfg = swlib.load_config()
 refresh = cfg.get("refresh") or {}
 force = os.environ.get("SW_FORCE") == "true"
 only = os.environ.get("SW_ONLY", "").split()
-print("workdir %s" % swlib.expand(refresh.get("workdir")
-                                  or refresh.get("working_dir") or ""))
+named = swlib.named_readers(cfg)
+print("workdir %s" % swlib.expand(refresh.get("workdir") or refresh.get("working_dir")
+                                  or (swlib.sw_home() if named and not swlib.enabled_roles(cfg) else "")))
+if named and force and not only:
+    print("named yes")
 print("picker %s" % ("on" if refresh.get("model_picker") is True else "off"))
 for role in swlib.enabled_roles(cfg):
     if only and role not in only:
@@ -159,6 +162,12 @@ start() {
 }
 
 pids=""
+# Explicit panel refresh only. Adding a sign-in alone must not schedule
+# background usage reads for it. The periodic mirror has no CLI entry point.
+if [ -f "$HERE/second_wind.py" ] && printf '%s\n' "$plan" | grep -q '^named yes$'; then
+  (python3 "$HERE/second_wind.py" usage --named --refresh >/dev/null 2>&1 || true) &
+  pids="$pids $!"
+fi
 for role in $due; do
   case "$role" in
     primary|secondary)

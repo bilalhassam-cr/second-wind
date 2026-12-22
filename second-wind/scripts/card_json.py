@@ -34,7 +34,8 @@ def reset_epoch(at, text, now=None):
     """
     now = time.time() if now is None else now
     if isinstance(at, (int, float)) or (isinstance(at, str) and at.isdigit()):
-        return int(at)
+        epoch = swlib.number(at)
+        return int(epoch) if epoch is not None and 0 < epoch <= 253402300799 else None
     text = swlib._known(text) if text else None
     if not text:
         return None
@@ -46,7 +47,10 @@ def reset_epoch(at, text, now=None):
         parts = match.groups()
         hour, minute, month, day = (int(parts[0]), int(parts[1]), parts[2], int(parts[3])) \
             if len(parts) == 4 else (0, 0, parts[0], int(parts[1]))
-        number = dt.datetime.strptime(month, "%b").month
+        try:
+            number = dt.datetime.strptime(month, "%b").month
+        except ValueError:
+            return None
         # The year is the one that puts the date nearest to now. A reset is
         # never months away, so "31 Dec" read ten minutes into January is
         # last year's, and "Jan 2" read in late December is next year's.
@@ -63,6 +67,8 @@ def reset_epoch(at, text, now=None):
     if not clock:
         return None
     hour, minute = int(clock.group(1)), int(clock.group(2) or 0)
+    if hour >= 24 or (clock.group(3) and not 1 <= hour <= 12):
+        return None
     if clock.group(3):
         hour = hour % 12 + (12 if clock.group(3).lower() == "pm" else 0)
     when = today.replace(hour=hour, minute=minute, second=0, microsecond=0)
@@ -74,12 +80,12 @@ def reset_epoch(at, text, now=None):
 def windows(role, kind, usage):
     """Each limit as a figure, when it resets and how long it runs, so the
     pop-up can draw time left and where the current pace leads."""
-    extra = usage.get("extra") or {}
+    extra = usage.get("extra") if isinstance(usage.get("extra"), dict) else {}
     out = []
 
     def add(name, pct, at, text, hours):
         pct = swlib.number(pct)
-        if pct is None:
+        if pct is None or not 0 <= pct <= 100:
             return
         out.append({"name": name, "pct": pct, "resets_at": reset_epoch(at, text),
                     "hours": hours})
@@ -94,24 +100,29 @@ def windows(role, kind, usage):
             usage.get("five_hour_resets"), 5)
         add("Week", usage.get("seven_day_pct"), usage.get("seven_day_resets_at"),
             usage.get("seven_day_resets"), 168)
-        for model, week in sorted((extra.get("model_weeks") or {}).items()):
+        weeks = extra.get("model_weeks")
+        for model, week in sorted(weeks.items()) if isinstance(weeks, dict) else []:
             if isinstance(week, dict):
                 add("%s week" % model, week.get("pct"), None, week.get("resets"), 168)
     return out
 
 
-def account(role, cfg):
-    row = {"role": role, "label": swlib.role_label(role, cfg)}
-    if not swlib.reading_enabled(role, cfg):
+def account(name, cfg):
+    key, role, label, readable = swlib.panel_profile(name, cfg)
+    row = {"role": key, "label": label}
+    if not readable:
         row.update(kind="reason", reason="no usage reading for this sign-in")
         return row
-    usage = swlib.load_usage(role)
-    state = swlib.freshness(role, cfg=cfg)
-    if state not in ("fresh", "stale"):
-        row.update(kind="reason", reason=swlib.status_phrase(swlib.status_kind(role))
-                   or "no current reading, refreshing")
+    usage = swlib.load_usage(key)
+    state = swlib.freshness(key, cfg=cfg)
+    if name != key and swlib.named_mismatch(name, cfg, usage):
+        row.update(kind="reason", reason="identity mismatch, check the sign-in")
         return row
-    row["age"] = swlib.cache_age(role)
+    if state not in ("fresh", "stale"):
+        row.update(kind="reason", reason=swlib.status_phrase(swlib.status_kind(key))
+                   or ("no current reading, refreshing" if name == key else "press Refresh to read limits"))
+        return row
+    row["age"] = swlib.cache_age(key)
     row["stale"] = state == "stale"
     row["plan"] = swlib._known(usage.get("plan"))
     if role == "cursor":
@@ -124,8 +135,8 @@ def account(role, cfg):
         row["windows"] = windows(role, "pools", usage)
         return row
     row["notes"] = [n for n in (swlib.reset_note(role, usage),
-                                swlib.status_phrase(swlib.status_kind(role)),
-                                swlib.identity_drift(role, cfg),
+                                swlib.status_phrase(swlib.status_kind(key)),
+                                swlib.identity_drift(role, cfg) if name == key else None,
                                 swlib.model_week_note(usage)) if n]
     if swlib._is_monthly_only(role, usage):
         row.update(kind="monthly", monthly=swlib.pool(usage, "monthly_pct"),
@@ -154,7 +165,7 @@ def antigravity_account(name, cfg, now=None):
     row = {"role": "antigravity:%s" % name, "label": str(entry.get("label") or name)}
     usage = swlib.load_antigravity_usage(name)
     read_at = swlib.number(usage.get("read_at")) if usage else None
-    if read_at is None or now - read_at >= swlib.ANTIGRAVITY_DEAD_SECONDS:
+    if read_at is None or read_at > now + 60 or now - read_at >= swlib.ANTIGRAVITY_DEAD_SECONDS:
         row.update(kind="reason", reason="no current reading, refreshing")
         return row
     if usage.get("error"):
@@ -166,7 +177,7 @@ def antigravity_account(name, cfg, now=None):
     for key, name_, hours in (("5h", "5-hour", 5), ("weekly", "Week", 168)):
         bucket = found.get(key) or {}
         pct = swlib.number(bucket.get("used_pct"))
-        if pct is not None:
+        if pct is not None and 0 <= pct <= 100:
             out.append({"name": name_, "pct": pct,
                         "resets_at": _iso_epoch(bucket.get("reset_time")), "hours": hours})
     reset = swlib.antigravity_reset((found.get("weekly") or {}).get("reset_time"))
@@ -194,7 +205,7 @@ def main():
         "configured": True,
         "thresholds": {"five": five, "week": week},
         "now": int(time.time()),
-        "accounts": [account(role, cfg) for role in swlib.enabled_roles(cfg)]
+        "accounts": [account(role, cfg) for role in swlib.enabled_roles(cfg) + swlib.named_readers(cfg)]
         + [antigravity_account(name, cfg) for name in swlib.antigravity_accounts(cfg)],
         "destinations": swlib.destinations(cfg),
         "route": {k: route.get(k) for k in ("worker", "label", "model", "effort", "mode")}

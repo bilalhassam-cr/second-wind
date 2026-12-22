@@ -131,6 +131,29 @@ class Start(unittest.TestCase):
         self.assertIn("expired", self.run_cli("start"))
         self.assertNotIn("example.com", self.run_cli("start", "--json"))
 
+    def test_named_card_and_panel_refresh_use_only_the_selected_profile(self):
+        self.run_cli("init", "codex")
+        scripts = ROOT / "second-wind/scripts"
+        def card():
+            done = subprocess.run([sys.executable, str(scripts / "card_json.py")], env=self.env, cwd=self.home,
+                                  text=True, capture_output=True, timeout=10)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return json.loads(done.stdout)["accounts"]
+        self.assertEqual(card()[0]["kind"], "reason")
+        refresh = subprocess.run(["sh", str(scripts / "usage-refresh.sh"), "--force"], env=self.env,
+                                 cwd=self.home, text=True, capture_output=True, timeout=12)
+        self.assertEqual(refresh.returncode, 0, refresh.stderr)
+        rows = card()
+        self.assertEqual([row["role"] for row in rows], ["named-codex"])
+        self.assertIn(22, [item["pct"] for item in rows[0]["windows"]])
+        self.assertFalse((self.state / "refresh-status-primary.txt").exists())
+        path = self.state / "usage-named-codex.json"
+        usage = json.loads(path.read_text())
+        usage["account"] = "different@example.com"
+        path.write_text(json.dumps(usage))
+        self.assertIn("identity mismatch", card()[0]["reason"])
+        self.assertNotIn("22%", self.run_cli("usage", "--named"))
+
     def test_a_current_monthly_limit_blocks_before_any_client(self):
         self.run_cli("init", "codex")
         marker = self.home / "requests"

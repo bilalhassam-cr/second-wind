@@ -130,6 +130,8 @@ def add_commands(commands, release):
     create.set_defaults(handler=init)
     limits = commands.add_parser("usage", help="show available limits and refresh a selected account")
     limits.add_argument("account", nargs="?")
+    limits.add_argument("--named", action="store_true",
+                        help="only additional Claude, Codex, Grok and Cursor profiles")
     limits.add_argument("--refresh", action="store_true", help="read the selected accounts through their clients")
     limits.add_argument("--json", action="store_true")
     limits.set_defaults(handler=usage)
@@ -255,7 +257,10 @@ def usage(args):
     from concurrent.futures import ThreadPoolExecutor
     raw = swlib.load_config()
     cfg = sw.load_config()
-    names = [sw.account(cfg, args.account)["_role"]] if args.account else sorted(cfg["accounts"])
+    if args.named and args.account:
+        raise sw.WindError("Choose an account or --named.")
+    names = (swlib.named_readers(raw) if args.named else [sw.account(cfg, args.account)["_role"]]
+             if args.account else sorted(cfg["accounts"]))
     rows, errors = [], {}
     if args.refresh:
         def read(name):

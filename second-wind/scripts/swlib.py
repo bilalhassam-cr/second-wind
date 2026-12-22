@@ -21,6 +21,7 @@ import calendar
 import glob
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -175,8 +176,36 @@ def enabled_roles(cfg=None):
     if not cfg:
         return []
     workers = [role for role in WORKER_ROLES
-               if (cfg.get(role) or {}).get("enabled") is True]
+               if isinstance(cfg.get(role), dict) and cfg[role].get("enabled") is True]
     return (["primary"] if isinstance(cfg.get("primary"), dict) else []) + workers
+
+
+def named_readers(cfg):
+    """Named profiles that use the same limit formats as the original roles."""
+    accounts = cfg.get("accounts")
+    if not isinstance(accounts, dict):
+        return []
+    roles = enabled_roles(cfg)
+    return [name for name, profile in sorted(accounts.items())
+            if name not in roles and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", name)
+            and isinstance(profile, dict) and profile.get("kind", "claude") in ("claude", "codex", "grok", "cursor")]
+
+
+def panel_profile(name, cfg):
+    """Cache key, client format, label and read access for either account layout."""
+    key = reading_key(name, cfg)
+    if key == name:
+        return key, name, role_label(name, cfg), reading_enabled(name, cfg)
+    profile = cfg["accounts"][name]
+    kind = profile.get("kind", "claude")
+    label = str(profile.get("label") or name)
+    return key, kind, label, not (kind == "cursor" and profile.get("auth") == "api_key")
+
+
+def named_mismatch(name, cfg, usage):
+    profile = (cfg.get("accounts") or {}).get(name) or {}
+    expected, reported = profile.get("expected_email"), usage.get("account")
+    return bool(expected and reported and str(expected).casefold() != str(reported).casefold())
 
 
 def reading_enabled(role, cfg=None):
@@ -1389,7 +1418,11 @@ def load_usage(role):
     try:
         with open(usage_path(role)) as handle:
             data = json.load(handle)
-        return data if isinstance(data, dict) else {}
+        if not isinstance(data, dict):
+            return {}
+        if "extra" in data and not isinstance(data["extra"], dict):
+            data.pop("extra")
+        return data
     except Exception:
         return {}
 
@@ -1470,7 +1503,7 @@ def cache_age(role, now=None):
     usage = load_usage(role)
     try:
         cached = int(usage.get("cached_at") or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     if cached <= 0:
         return None
@@ -1577,17 +1610,19 @@ def short_age(seconds):
 
 def number(value):
     try:
-        if value is None or value == "":
+        if value is None or value == "" or isinstance(value, bool):
             return None
-        return float(value)
-    except (TypeError, ValueError):
+        result = float(value)
+        return result if math.isfinite(result) else None
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
 def pool(usage, key):
     """Read a pool percentage from ``extra`` first, then the top level, so a
     reading written before the extra block existed still parses."""
-    found = number((usage.get("extra") or {}).get(key))
+    extra = usage.get("extra")
+    found = number(extra.get(key)) if isinstance(extra, dict) else None
     return found if found is not None else number(usage.get(key))
 
 
@@ -1743,9 +1778,11 @@ def model_week_note(usage):
     checking the parser against the panel, not deciding where work should go.
     """
     weeks = (usage.get("extra") or {}).get("model_weeks") or {}
+    if not isinstance(weeks, dict):
+        return ""
     rows = []
     for name, window in weeks.items():
-        pct = number((window or {}).get("pct"))
+        pct = number(window.get("pct")) if isinstance(window, dict) else None
         if pct:
             rows.append((pct, "%s week %d%%" % (name, round(pct))))
     return ", ".join(text for _, text in sorted(rows, reverse=True))
@@ -2157,7 +2194,17 @@ def load_antigravity_usage(name):
     try:
         with open(antigravity_usage_path(name)) as handle:
             data = json.load(handle)
-        return data if isinstance(data, dict) else {}
+        if not isinstance(data, dict):
+            return {}
+        groups = data.get("groups")
+        if not isinstance(groups, list):
+            groups = []
+        data["groups"] = [g for g in groups if isinstance(g, dict)]
+        for group in data["groups"]:
+            if not isinstance(group.get("buckets"), list):
+                group["buckets"] = []
+            group["buckets"] = [b for b in group["buckets"] if isinstance(b, dict)]
+        return data
     except Exception:
         return {}
 
@@ -2237,11 +2284,11 @@ def brief_card(cfg=None, now=None):
     fixed-width cell, and on the first line they made it long enough to wrap.
     """
     cfg = load_config() if cfg is None else cfg
-    roles = enabled_roles(cfg)
+    roles = enabled_roles(cfg) + named_readers(cfg)
     agy = antigravity_accounts(cfg)
     if not roles and not agy:
         return []
-    labels = {role: role_label(role, cfg) for role in roles}
+    labels = {name: panel_profile(name, cfg)[2] for name in roles}
     agy_labels = {name: str((cfg["accounts"][name]).get("label") or name) for name in agy}
     width = max(len(label) for label in [*labels.values(), *agy_labels.values()])
 
@@ -2250,18 +2297,23 @@ def brief_card(cfg=None, now=None):
         return ["%s  %s" % (" " * width, " · ".join(notes))] if notes else []
 
     rows, ages = [], []
-    for role in roles:
-        label = labels[role].ljust(width)
-        if not reading_enabled(role, cfg):
+    for name in roles:
+        key, role, _, readable = panel_profile(name, cfg)
+        label = labels[name].ljust(width)
+        if not readable:
             rows.append("%s  no usage reading available for this sign-in" % label)
             continue
-        usage = load_usage(role)
-        state = freshness(role, now=now, cfg=cfg)
+        usage = load_usage(key)
+        state = freshness(key, now=now, cfg=cfg)
+        if key != name and named_mismatch(name, cfg, usage):
+            rows.append("%s  identity mismatch, check the sign-in" % label)
+            continue
         if state not in ("fresh", "stale"):
-            reason = status_phrase(status_kind(role)) or "no current reading, refreshing"
+            reason = status_phrase(status_kind(key)) or ("no current reading, refreshing" if key == name
+                                                       else "refresh with usage %s --refresh" % name)
             rows.append("%s  %s" % (label, reason))
             continue
-        age = cache_age(role, now=now)
+        age = cache_age(key, now=now)
         if age is not None:
             ages.append(age)
         if role == "cursor":
@@ -2275,8 +2327,9 @@ def brief_card(cfg=None, now=None):
             rows.extend(note_line([reset_note(role, usage)]))
             continue
         five, week = number(usage.get("five_hour_pct")), number(usage.get("seven_day_pct"))
-        notes = [reset_note(role, usage), status_phrase(status_kind(role)),
-                 identity_drift(role, cfg, now=now), plan_change_note(role, now=now),
+        notes = [reset_note(role, usage), status_phrase(status_kind(key)),
+                 identity_drift(role, cfg, now=now) if key == name else None,
+                 plan_change_note(role, now=now) if key == name else None,
                  model_week_note(usage)]
         if _is_monthly_only(role, usage):
             # A Free workspace: one monthly window, which is not the 5-hour or
@@ -2303,7 +2356,7 @@ def brief_card(cfg=None, now=None):
             rows.append("%s  no current reading, refreshing" % label)
             continue
         read_at = number(usage.get("read_at"))
-        if read_at is None or current - read_at >= ANTIGRAVITY_DEAD_SECONDS:
+        if read_at is None or read_at > current + 60 or current - read_at >= ANTIGRAVITY_DEAD_SECONDS:
             # Kept through an offline spell, or written by nobody knows what:
             # either way not a figure to draw as if it were current.
             rows.append("%s  no current reading, refreshing" % label)
