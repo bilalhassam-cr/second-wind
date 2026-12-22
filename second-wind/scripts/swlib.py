@@ -18,6 +18,7 @@ or from ``scripts/hooks/``:
     import swlib
 """
 import calendar
+import contextlib
 import glob
 import hashlib
 import json
@@ -103,6 +104,21 @@ def tilde(path):
 
 
 # ---------------------------------------------------------------- config
+
+
+@contextlib.contextmanager
+def config_lock():
+    """Serialise configuration edits shared by setup, models and the readers."""
+    import fcntl
+    folder = os.path.join(sw_home(), "locks")
+    os.makedirs(folder, exist_ok=True, mode=0o700)
+    path = os.path.join(folder, "configuration.lock")
+    with os.fdopen(os.open(path, os.O_CREAT | os.O_WRONLY, 0o600), "w") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise OSError("Another Second Wind configuration change is in progress. Try again.") from None
+        yield
 
 
 def load_config():
@@ -374,7 +390,7 @@ def _settle_plans(cfg, now, announce):
         if not observed:
             continue
         account, expected = _known(usage.get("account")), _known(profile.get("account"))
-        if account and expected and account.lower() != expected.lower():
+        if expected and (not account or account.lower() != expected.lower()):
             continue
         if role in CODEX_ROLES:
             seen[role] = observed
@@ -405,14 +421,17 @@ def _settle_plans(cfg, now, announce):
     if repin:
         # The file as it is now, not as it was when this run began: setup or
         # another refresh may have written it since.
-        current = load_config()
-        for role, plan in repin.items():
-            block = dict(current.get(role) or {})
-            block["plan"] = plan
-            current[role] = block
-            cfg[role] = dict(cfg.get(role) or {}, plan=plan)
-        backup_once(config_path())
-        write_json_atomic(config_path(), current)
+        with config_lock():
+            current = load_config()
+            if not current or any(current.get(role) != cfg.get(role) for role in repin):
+                # An overlapping edit can point the role at a different sign-in.
+                return []
+            for role, plan in repin.items():
+                current[role]["plan"] = plan
+            backup_once(config_path())
+            write_json_atomic(config_path(), current)
+            for role, plan in repin.items():
+                cfg[role] = dict(cfg[role], plan=plan)
     if found or seen != state["seen"]:
         write_json_atomic(plans_path(), {
             "seen": seen, "changes": (state["changes"] + found)[-PLAN_CHANGES_KEPT:]})

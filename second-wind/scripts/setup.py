@@ -779,6 +779,7 @@ def cmd_write(a):
         sys.exit("second-wind: jq is not on PATH. The status line and the refresh "
                  "script both need it. Install jq, then run --write again.")
     import second_wind as runner
+    snapshot = runner.config_path().read_bytes() if runner.config_path().exists() else None
     previous = swlib.load_config()
     if os.path.exists(config_file()):
         # The silent fallback used inside hooks must never overwrite a
@@ -1095,7 +1096,10 @@ def cmd_write(a):
         os.makedirs(directory, mode=0o700, exist_ok=True)
         os.chmod(directory, 0o700)
     mirror = swlib.sync_runtime(os.path.dirname(HERE))
-    runner.write_config(cfg)
+    try:
+        runner.save_setup(cfg, snapshot)
+    except (OSError, runner.WindError) as exc:
+        sys.exit("second-wind: %s" % exc)
     swlib.field_note("write", cfg=cfg, level=a.level,
                      workers=[role for role in swlib.enabled_roles(cfg) if role != "primary"],
                      changed=changed_names, forced=bool(a.force))
@@ -1939,7 +1943,7 @@ def cmd_repin(a):
         if role not in enabled:
             continue
         state = swlib.freshness(role, cfg=cfg)
-        if state not in ("fresh", "stale"):
+        if state not in ("fresh", "stale") or swlib.status_kind(role) not in ("ok", "none"):
             skipped_stale.append(role)
             continue
         usage = swlib.load_usage(role)
@@ -1981,6 +1985,9 @@ def cmd_usage_panel(on):
         print("NOT SET UP. Run: setup.py --detect")
         return 1
     cfg = swlib.load_config()
+    if not (cfg.get("primary") or {}).get("config_dir"):
+        print("The usage pop-up needs a primary Claude Code profile. Run setup.py --detect first.")
+        return 1
     data, path = read_settings(cfg["primary"]["config_dir"])
     if data is None:
         print("Could not read %s. Fix it and run this again." % tilde(path))
@@ -2217,7 +2224,10 @@ def main():
     if a.field_report:
         return cmd_field_report()
     command = next((name for name in SETUP_COMMANDS if getattr(a, name)), None)
-    result = dispatch(a, ap)
+    try:
+        result = dispatch(a, ap)
+    except OSError as exc:
+        sys.exit("second-wind: %s" % exc)
     if command:
         # After the command, so a --write that turns the diary on records itself.
         swlib.field_note("setup", command=command, args=recorded_args(sys.argv[1:]),
@@ -2237,13 +2247,15 @@ def dispatch(a, ap):
     if a.check:
         return cmd_check()
     if a.repin is not None:
-        return cmd_repin(a)
+        with swlib.config_lock():
+            return cmd_repin(a)
     if a.show:
         return cmd_show()
     if a.uninstall:
         return cmd_uninstall()
     if a.usage_panel and not a.write:
-        return cmd_usage_panel(a.usage_panel == "on")
+        with swlib.config_lock():
+            return cmd_usage_panel(a.usage_panel == "on")
     if a.write:
         if not a.primary:
             sys.exit("second-wind: --write needs --primary")
@@ -2254,4 +2266,4 @@ def dispatch(a, ap):
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

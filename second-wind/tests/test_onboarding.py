@@ -148,6 +148,21 @@ class Start(unittest.TestCase):
         self.assertEqual(next(self.state.glob("config.backup-*")).read_bytes(), before)
         self.assertEqual(set(json.loads(self.config.read_text())["accounts"]), {"team", "claude"})
 
+    def test_a_linked_config_stays_linked_and_backups_are_private(self):
+        self.state.mkdir()
+        target = self.home / "profile.json"
+        target.write_text('{"version":4}')
+        self.config.symlink_to(target)
+        self.run_cli("init", "codex")
+        self.assertTrue(self.config.is_symlink())
+        self.assertIn("codex", json.loads(target.read_text())["accounts"])
+        self.assertEqual(next(self.state.glob("config.backup-*")).stat().st_mode & 0o777, 0o600)
+        done = subprocess.run([sys.executable, str(ROOT / "second-wind/scripts/setup.py"),
+                               "--usage-panel", "on"], env=self.env, text=True, capture_output=True)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("primary Claude Code", done.stdout)
+        self.assertNotIn("Traceback", done.stderr)
+
     def test_named_login_verifies_the_right_profile_and_does_not_repin(self):
         folder = self.home / "separate profile"
         folder.mkdir()

@@ -115,7 +115,7 @@ def init(args):
     elif kind in ("claude", "codex"):
         raise sw.WindError(f"{client} did not disclose its email. Update the client and check the sign-in.")
     sw.account(sw.normalise_config(raw), name)
-    with sw.conversation_lock("configuration", "Account setup"):
+    with swlib.config_lock():
         if (path.read_bytes() if path.exists() else None) != previous:
             raise sw.WindError("Configuration changed during sign-in. No changes saved. Run init again.")
         sw.write_config(raw)
@@ -128,7 +128,7 @@ def init(args):
 
 def upgrade_config(args):
     """Upgrade the existing role layout without a client call or a wizard rerun."""
-    lock = contextlib.nullcontext() if args.dry_run else sw.conversation_lock("configuration", "Account setup")
+    lock = contextlib.nullcontext() if args.dry_run else swlib.config_lock()
     with lock:
         path = sw.config_path()
         if not path.is_file():

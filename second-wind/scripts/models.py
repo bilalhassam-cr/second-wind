@@ -855,7 +855,8 @@ def set_model(cfg_path, name, model, effort=None):
     with Lock() as held:
         if not held:
             raise SystemExit("models.py: cannot lock the model settings")
-        return _set_model(cfg_path, name, model, effort)
+        with swlib.config_lock():
+            return _set_model(cfg_path, name, model, effort)
 
 
 def _set_model(cfg_path, name, model, effort=None):

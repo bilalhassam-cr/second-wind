@@ -735,6 +735,15 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(json.loads((self.home / 'config.json').read_text())['accounts']['second'],
                          {'kind': 'muse', 'label': 'Muse', 'assistant': 'Rowan'})
 
+    def test_assistant_check_cannot_undo_a_concurrent_settings_change(self):
+        path = self.home / "config.json"
+        changed = dict(json.loads(path.read_text()), timeout_seconds=200)
+        with mock.patch.object(muse, "identity", side_effect=lambda _: path.write_text(json.dumps(changed))):
+            code, _, error = self.cli("muse", "setup", "--account", "new", "--assistant", "Hazel")
+        self.assertEqual(code, 2)
+        self.assertIn("changed during setup", error)
+        self.assertEqual(json.loads(path.read_text()), changed)
+
 
 if __name__ == '__main__':
     unittest.main()

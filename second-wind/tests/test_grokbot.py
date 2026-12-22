@@ -284,6 +284,15 @@ class GrokBotTests(unittest.TestCase):
         self.assertFalse((self.home / 'log').exists())
         self.assertEqual(self.calls, [])
 
+    def test_draft_reads_private_standard_input_without_a_config(self):
+        (self.home / "config.json").unlink()
+        result = subprocess.run([sys.executable, str(RUNNER), "grokbot", "draft", "--primary",
+                                 "--prompt-file", "-"], input="Review this", env=self.env,
+                                capture_output=True, text=True, timeout=8)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Review%20this", result.stdout)
+        self.assertEqual(self.calls, [])
+
     def test_draft_never_guesses_recipient_or_truncates_text(self):
         for flags in ([], ['--bot', 'Assistant'], ['--primary', '--bot-id', 'x'], ['--bot-id', 'x&text=y']):
             self.assertEqual(self.cli('grokbot', 'draft', '--prompt-file', str(self.prompt), *flags).returncode, 2)

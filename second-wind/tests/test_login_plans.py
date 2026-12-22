@@ -104,6 +104,19 @@ class PlanChangeTests(Base):
         Path(swlib.status_path("codex2")).write_text("LOGIN EXPIRED: sign in again.\n")
         self.assertEqual(self.settle(), [])
 
+    def test_same_plan_change_requires_a_known_matching_sign_in(self):
+        self.reading("codex2", account=None, plan="Free")
+        self.assertEqual(self.settle(), [])
+        self.assertEqual(self.on_disk()["codex2"]["plan"], "Pro Lite")
+
+    def test_a_late_plan_read_cannot_overwrite_a_changed_profile(self):
+        snapshot = self.on_disk()
+        self.reading("codex2", plan="Free")
+        self.cfg["codex2"]["account"] = "other@example.com"
+        self.save()
+        self.assertEqual(swlib.settle_plans(snapshot, self.now, announce=False), [])
+        self.assertEqual(self.on_disk(), self.cfg)
+
     def test_other_clients_compare_what_was_seen_before_not_setups_words(self):
         self.reading("cursor", plan="Pro")
         self.assertEqual(self.settle(), [])          # first sight: nothing to compare

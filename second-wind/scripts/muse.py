@@ -374,8 +374,9 @@ def setup(args):
     profile = {"kind": "muse", "label": args.label or "Muse"}
     if args.assistant:
         profile["assistant"] = args.assistant.strip()
-    raw = json.loads(sw.config_path().read_text()) if sw.config_path().exists() else {"version": 4, "accounts": {}}
-    data = json.loads(json.dumps(raw))
+    previous = sw.config_path().read_bytes() if sw.config_path().exists() else None
+    data = json.loads(previous) if previous is not None else {"version": 4, "accounts": {}}
+    sw.normalise_config(data)
     if name in data.get("aliases", {}) or (name in data and name != "accounts"):
         raise sw.WindError("account name conflicts with an existing role or alias")
     existing = data.setdefault("accounts", {}).get(name)
@@ -395,7 +396,7 @@ def setup(args):
     checked = sw.account(sw.normalise_config(data), name)
     # Proved against the window before anything is written.
     identity(checked)
-    sw.write_config(data)
+    sw.save_setup(data, previous)
     print("Muse account configured: " + name)
     return 0
 

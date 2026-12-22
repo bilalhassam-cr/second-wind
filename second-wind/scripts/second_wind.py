@@ -627,24 +627,25 @@ def command_status(args: argparse.Namespace) -> int:
 def write_config(data: dict[str, Any]) -> None:
     root = home_dir()
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
-    fd, temporary = tempfile.mkstemp(dir=root)
-    try:
-        with os.fdopen(fd, "w") as handle:
-            json.dump(data, handle, indent=2)
-            handle.write("\n")
-        if config_path().exists():
-            backup = root / f"config.backup-{time.time_ns()}.json"
-            shutil.copy2(config_path(), backup)
-            backup.chmod(0o600)
-        os.replace(temporary, config_path())
-        # The newest five. Every setup and migration used to leave one more.
-        # Only names this function wrote: config.backup-<nanoseconds>.json.
-        ours = sorted(path for path in root.glob("config.backup-*.json")
-                      if re.fullmatch(r"config\.backup-\d{15,}\.json", path.name))
-        for old in ours[:-5]:
-            old.unlink()
-    finally:
-        Path(temporary).unlink(missing_ok=True)
+    if config_path().exists():
+        backup = root / f"config.backup-{time.time_ns()}.json"
+        with config_path().open("rb") as inp, os.fdopen(os.open(
+                backup, os.O_CREAT | os.O_WRONLY | os.O_EXCL, 0o600), "wb") as out:
+            shutil.copyfileobj(inp, out)
+    swlib.write_json_atomic(str(config_path()), data)
+    ours = sorted(path for path in root.glob("config.backup-*.json")
+                  if re.fullmatch(r"config\.backup-\d{15,}\.json", path.name))
+    for old in ours[:-5]:
+        old.unlink(missing_ok=True)
+
+
+def save_setup(data, previous):
+    """A slow identity check must never overwrite an overlapping config edit."""
+    with swlib.config_lock():
+        actual = config_path().read_bytes() if config_path().exists() else None
+        if actual != previous:
+            raise WindError("Configuration changed during setup. No changes saved. Try again.")
+        write_config(data)
 
 
 def command_migrate(args: argparse.Namespace) -> int:
@@ -653,7 +654,8 @@ def command_migrate(args: argparse.Namespace) -> int:
     old = json.loads(source.read_text())
     if not isinstance(old, dict) or old.get("version") != 1 or not isinstance(old.get("accounts"), dict):
         raise WindError("migration expects a Codex Wind version 1 config")
-    raw = json.loads(config_path().read_text()) if config_path().exists() else {
+    previous = config_path().read_bytes() if config_path().exists() else None
+    raw = json.loads(previous) if previous is not None else {
         "version": 4, "level": "reviewer", "defaults": {"mode": "review"},
         "accounts": {}, "log": {"dir": str(home_dir() / "log"), "max_exchange_kb": 200, "prune_days": 30}}
     if raw.get("version") != 4:
@@ -707,7 +709,7 @@ def command_migrate(args: argparse.Namespace) -> int:
         target = destination / ("legacy-codex-wind-" + original.name)
         if target.exists() and target.read_bytes() != original.read_bytes():
             raise WindError(f"legacy exchange conflict: {target.name}")
-    write_config(data)
+    save_setup(data, previous)
     copied = 0
     known = set()
     for ledger in destination.glob("*.jsonl"):
@@ -1383,9 +1385,7 @@ def grokbot_draft(args):
         raise WindError("draft needs --prompt-file and either --primary or --bot-id ID")
     if args.bot_id and not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", args.bot_id):
         raise WindError("use only the bot ID from the end of its Share link")
-    text = " ".join(Path(args.prompt_file).expanduser().read_text().splitlines()).strip()
-    if not text:
-        raise WindError("prompt file is empty")
+    text = " ".join(read_prompt(args.prompt_file).splitlines()).strip()
     text = "Report only. Do not send, post, buy, delete, contact anyone or change anything. " + text
     if len(text.encode("utf-16-le")) // 2 > 1000:
         raise WindError("the Grok Bot draft, including its review instruction, exceeds 1,000 characters. Shorten it.")
@@ -1689,8 +1689,9 @@ def command_grokbot(args):
         profile = {"kind": "grokbot", "label": args.label or "Grok Bot", "bots": bots,
                    "default_bot": args.default or (bots[0] if bots else "")}
         profile["api_key_env" if args.key_env else "api_key_file"] = args.key_env or args.key_file
-        raw = json.loads(config_path().read_text()) if config_path().exists() else {"version": 4, "accounts": {}}
-        data = json.loads(json.dumps(raw))
+        previous = config_path().read_bytes() if config_path().exists() else None
+        data = json.loads(previous) if previous is not None else {"version": 4, "accounts": {}}
+        normalise_config(data)
         if name in data.get("aliases", {}) or (name in data and name != "accounts"):
             raise WindError("account name conflicts with an existing role or alias")
         existing = data.setdefault("accounts", {}).get(name)
@@ -1712,7 +1713,7 @@ def command_grokbot(args):
         checked = account(normalise_config(data), name)
         profile["default_bot"] = grokbot_name(checked, profile["default_bot"])
         profile["expected_email"] = GrokBot(checked).identity()["email"]
-        write_config(data)
+        save_setup(data, previous)
         print(f"Grok Bot account configured: {name}. Identity verified. Chat access untested.")
         return 0
     if args.action == "check":
