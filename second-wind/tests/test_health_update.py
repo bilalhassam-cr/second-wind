@@ -350,6 +350,42 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.skill / "VERSION").read_text().strip(), "9999.05.05")
         self.assertTrue((junk / "install.py").is_file())
+        backups = list((junk.parent / "backups").glob("source-before-update-*"))
+        self.assertEqual(len(backups), 1)
+        self.assertTrue((backups[0] / "half").exists())
+
+    def test_failed_clone_leaves_the_source_in_place(self):
+        self.assertEqual(self.install().returncode, 0)
+        shutil.rmtree(self.checkout)
+        self.remote.rename(self.root / "moved.git")
+        folder = self.home / ".second-wind/source"
+        folder.mkdir()
+        (folder / "my-notes").write_text("keep this")
+        result = self.update("--yes")
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual((folder / "my-notes").read_text(), "keep this")
+
+    def test_local_edits_cannot_be_distributed_to_copy_when_upstream_is_current(self):
+        self.assertEqual(self.install().returncode, 0)
+        original = (self.skill / "SKILL.md").read_text()
+        (self.checkout / "second-wind/SKILL.md").write_text(original + "my local edits\n")
+        result = self.update("--yes")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("not committed", result.stderr)
+        self.assertEqual((self.skill / "SKILL.md").read_text(), original)
+
+    def test_only_documentation_and_agent_metadata_change_is_detected(self):
+        self.assertEqual(self.install().returncode, 0)
+        for filename in ("references/guide.md", "agents/openai.yaml"):
+            path = self.author / "second-wind" / filename
+            path.parent.mkdir()
+            path.write_text("new instructions\n")
+        self.commit("Improve the guide")
+        self.git(self.author, "push", "-q", "origin", "main")
+        self.git(self.checkout, "pull", "-q")
+        self.assertIn("older than its checkout", self.update("--check").stdout)
+        self.assertEqual(self.update("--yes").returncode, 0)
+        self.assertEqual((self.skill / "agents/openai.yaml").read_text(), "new instructions\n")
 
     def test_a_check_that_cannot_reach_the_repository_keeps_what_it_knew(self):
         self.install("--link")

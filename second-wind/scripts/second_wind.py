@@ -1070,7 +1070,7 @@ def command_run(args: argparse.Namespace) -> int:
         # A run that found the account empty is news whatever the last reading said.
         refresh_usage(profile, [role, "primary"], always=[role] if out_of_allowance else [])
     if kind == "antigravity" and os.environ.get("SW_NO_REFRESH") != "1":
-        reader = Path(__file__).with_name("antigravity-usage.py")
+        reader = Path(__file__).resolve().with_name("antigravity-usage.py")
         with open(os.devnull, "w") as sink:
             subprocess.Popen([sys.executable, str(reader), "--account", role, "--if-older",
                               "0" if out_of_allowance else "5"],
@@ -1090,7 +1090,7 @@ def refresh_usage(profile: dict[str, Any], roles: list[str], always: list[str] |
            if role in (always or []) or not swlib.recently_read(role)]
     if not due:
         return []
-    refresh = Path(__file__).with_name("usage-refresh.sh")
+    refresh = Path(__file__).resolve().with_name("usage-refresh.sh")
     with open(os.devnull, "w") as sink:
         subprocess.Popen(["/bin/sh", str(refresh), "--force", "--only", *due],
                          env=clean_env(profile), stdin=subprocess.DEVNULL, stdout=sink, stderr=sink,

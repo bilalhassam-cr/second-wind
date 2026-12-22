@@ -14,6 +14,8 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -26,7 +28,7 @@ GEMINI_APP_AGY = "/Applications/Gemini.app/Contents/Helpers/agy"
 
 
 def state_dir():
-    return Path(os.environ.get("SW_HOME") or str(Path.home() / ".second-wind"))
+    return Path(os.environ.get("SW_HOME") or str(Path.home() / ".second-wind")).expanduser().absolute()
 
 
 def record_path():
@@ -39,6 +41,39 @@ def read_record():
         return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+def recorded(harness):
+    installs = read_record().get("installs")
+    entry = installs.get(harness) if isinstance(installs, dict) else None
+    path = entry.get("path") if isinstance(entry, dict) else None
+    if isinstance(path, str) and Path(path).is_absolute() and Path(path).name == "second-wind":
+        return Path(path)
+    return None
+
+
+def codex_directory():
+    """Prefer the user's explicit profile, then keep existing installs in place."""
+    if os.environ.get("CODEX_HOME"):
+        return Path(os.environ["CODEX_HOME"]).expanduser() / "skills"
+    existing = recorded("codex")
+    if existing and (existing.exists() or existing.is_symlink()):
+        return existing.parent
+    current = Path.home() / ".agents" / "skills"
+    legacy = Path.home() / ".codex" / "skills"
+    for folder in (current, legacy):
+        path = folder / "second-wind"
+        if path.exists() or path.is_symlink():
+            return folder
+    return legacy if (legacy / "codex-wind").exists() else current
+
+
+def named_skill(path, name="second-wind"):
+    try:
+        text = (path / "SKILL.md").read_text()[:500]
+    except (OSError, UnicodeError):
+        return False
+    return bool(re.search(r"^name:\s*['\"]?%s['\"]?\s*$" % re.escape(name), text, re.M))
 
 
 def git(root, *args):
@@ -63,11 +98,15 @@ def write_record(root, harness, target, link):
     """Remember where each install came from, so `update` can find it again."""
     data = read_record()
     data["source"] = str(root)
-    data["url"] = git(root, "remote", "get-url", "origin") or data.get("url") or ""
+    url = git(root, "remote", "get-url", "origin") or data.get("url") or ""
+    # A checkout URL can contain HTTP credentials. Keep only its public address.
+    data["url"] = re.sub(r"^(https?://)[^/]+@", r"\1", url).split("?", 1)[0]
     data["commit"] = git(root, "rev-parse", "HEAD")
     data["version"] = version(root)
     data["installed_at"] = int(time.time())
-    data.setdefault("installs", {})[harness] = {"path": str(target), "link": bool(link)}
+    if not isinstance(data.get("installs"), dict):
+        data["installs"] = {}
+    data["installs"][harness] = {"path": str(target.absolute()), "link": bool(link)}
     folder = state_dir()
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     handle, temporary = tempfile.mkstemp(dir=folder, prefix=".install-")
@@ -78,10 +117,9 @@ def write_record(root, harness, target, link):
     os.replace(temporary, record_path())
 
 
-def install(source, parent, link, harness=None, keep_previous=True):
+def validate_destination(source, parent, harness):
     if not (source / "SKILL.md").is_file():
         raise ValueError(f"{source} has no SKILL.md")
-    parent.mkdir(parents=True, exist_ok=True)
     target = parent / source.name
     resolved = target.resolve()
     if resolved == source.resolve() and not target.is_symlink():
@@ -91,16 +129,29 @@ def install(source, parent, link, harness=None, keep_previous=True):
     # Refuse a skills directory inside the skill itself, including via symlinks.
     if source.resolve() in parent.resolve().parents or parent.resolve() == source.resolve():
         raise ValueError('destination is inside the source skill')
+    if target.is_symlink():
+        if not named_skill(target) and not (not target.exists() and recorded(harness) == target.absolute()):
+            raise ValueError(f"Unrecognised link at {target}. Choose another skills directory.")
+    elif target.exists() and (not named_skill(target) or (target / ".git").exists()
+                              or not (target / "scripts").is_dir()):
+        raise ValueError(f"Refusing to replace an unrelated folder or checkout at {target}")
+    return target
+
+
+def install(source, parent, link, harness=None, keep_previous=True):
+    target = validate_destination(source, parent, harness)
+    parent.mkdir(parents=True, exist_ok=True)
     updated = target.exists() or target.is_symlink()
     with tempfile.TemporaryDirectory(prefix='.wind-install-', dir=parent) as temporary:
         stage = Path(temporary) / source.name
         if link:
             stage.symlink_to(source, target_is_directory=True)
         else:
-            shutil.copytree(source, stage, ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
-        for item in (stage / 'scripts').rglob('*'):
-            if item.is_file() and (item.suffix == '.sh' or item.name == 'setup.py' or item.parent.name == 'hooks'):
-                item.chmod(item.stat().st_mode | 0o111)
+            shutil.copytree(source, stage, ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '.DS_Store',
+                                                                         'node_modules', '.env', '.git'))
+            for item in (stage / 'scripts').rglob('*'):
+                if item.is_file() and (item.suffix == '.sh' or item.name == 'setup.py' or item.parent.name == 'hooks'):
+                    item.chmod(item.stat().st_mode | 0o111)
         backup = Path(temporary) / 'previous'
         if updated:
             target.rename(backup)
@@ -114,9 +165,20 @@ def install(source, parent, link, harness=None, keep_previous=True):
         # can be got back. A link has nothing in it to keep.
         if updated and keep_previous and backup.is_dir() and not backup.is_symlink():
             kept = state_dir() / 'backups' / f'previous-install-{harness or "skill"}'
-            kept.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            shutil.rmtree(kept, ignore_errors=True)
-            shutil.move(str(backup), str(kept))
+            try:
+                kept.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                if kept.exists() or kept.is_symlink():
+                    if kept.is_symlink() or not named_skill(kept) or (kept / ".git").exists():
+                        kept = kept.with_name(kept.name + "-" + str(time.time_ns()))
+                    else:
+                        shutil.rmtree(kept)
+                shutil.move(str(backup), str(kept))
+            except OSError:
+                # A full disk or inaccessible backup directory must not lose
+                # the previous install when TemporaryDirectory is cleaned up.
+                target.rename(stage)
+                backup.rename(target)
+                raise
     word = 'Linked' if link else 'Updated' if updated else 'Installed'
     print(f'{word} {target}')
     return target
@@ -132,11 +194,32 @@ def look(args):
         lines.append(f"  {'found  ' if path else 'missing'}  {name}")
     if shutil.which('claude') or args.claude_dir.parent.exists():
         found.append('claude')
-    if shutil.which('codex') or args.codex_dir.parent.exists():
+    if shutil.which('codex') or (Path.home() / ".codex").exists() or (args.codex_dir / "second-wind").exists():
         found.append('codex')
     if not shutil.which('jq'):
         lines.append("  missing  jq (only the Claude Code usage panel needs it)")
     return lines, found
+
+
+def launcher(skills, remove=False):
+    """A stable, private CLI path. Leave the user's shell and PATH alone."""
+    path = state_dir() / "bin" / "second-wind"
+    if path.is_symlink():
+        own = {str(skill.absolute() / "scripts" / "second_wind.py") for skill in skills}
+        if os.readlink(path) not in own:
+            return None
+        if remove:
+            path.unlink()
+            return None
+    elif path.exists() or remove:
+        return None
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    target = skills[0].absolute() / "scripts" / "second_wind.py"
+    with tempfile.TemporaryDirectory(prefix=".launcher-", dir=path.parent) as tmp:
+        stage = Path(tmp) / path.name
+        stage.symlink_to(target)
+        stage.replace(path)
+    return path
 
 
 def removable(target, root):
@@ -151,10 +234,7 @@ def removable(target, root):
         return False
     if (target / '.git').exists():
         return False
-    try:
-        return 'name: second-wind' in (target / 'SKILL.md').read_text()[:400]
-    except OSError:
-        return False
+    return named_skill(target) and (target / "scripts").is_dir()
 
 
 def uninstall(args, root):
@@ -163,7 +243,9 @@ def uninstall(args, root):
     record = read_record().get("installs") or {}
     targets = {(args.directory or args.claude_dir).expanduser() / 'second-wind',
                args.codex_dir.expanduser() / 'second-wind'}
-    targets.update(Path(entry["path"]) for entry in record.values() if entry.get("path"))
+    if isinstance(record, dict):
+        targets.update(path for key in record if (path := recorded(key)))
+    targets.update(Path.home() / name / "skills" / "second-wind" for name in (".agents", ".codex"))
     present = sorted(target for target in targets if target.exists() or target.is_symlink())
     print("This removes:")
     for target in present:
@@ -185,9 +267,14 @@ def uninstall(args, root):
     setup = root / 'second-wind' / 'scripts' / 'setup.py'
     if (state_dir() / 'config.json').exists() and setup.is_file():
         subprocess.run([sys.executable, str(setup), '--uninstall'], check=False)
+    launcher(targets, remove=True)
     for target in present:
-        if target.is_symlink():
+        if target.is_symlink() and (named_skill(target) or
+                                    (not target.exists() and target in [recorded("claude"), recorded("codex")])):
             target.unlink()
+        elif target.is_symlink():
+            print(f"Left alone, unrecognised link at {target}")
+            continue
         elif removable(target, root):
             shutil.rmtree(target)
         else:
@@ -209,12 +296,17 @@ def main():
     choice.add_argument('--both', action='store_true', help='both harnesses')
     choice.add_argument('--uninstall', action='store_true',
                         help='remove the skill, its hooks and its background jobs')
-    parser.add_argument('--link', action='store_true', help='link this checkout for development')
+    method = parser.add_mutually_exclusive_group()
+    method.add_argument('--link', dest="link", action='store_true', help='link this checkout for development')
+    method.add_argument('--copy', dest="link", action='store_false', help='install a copy even over a link')
+    parser.set_defaults(link=None)
     parser.add_argument('--dry-run', action='store_true', help='say what would happen and change nothing')
     parser.add_argument('--yes', action='store_true', help='answer yes to the uninstall question')
     parser.add_argument('--quiet', action='store_true', help='print only what was installed')
-    parser.add_argument('--claude-dir', type=Path, default=Path.home()/'.claude/skills')
-    parser.add_argument('--codex-dir', type=Path, default=Path(os.environ.get('CODEX_HOME', str(Path.home()/'.codex')))/'skills')
+    previous_claude = recorded("claude")
+    claude_dir = previous_claude.parent if previous_claude and previous_claude.exists() else Path.home()/'.claude/skills'
+    parser.add_argument('--claude-dir', type=Path, default=claude_dir)
+    parser.add_argument('--codex-dir', type=Path, default=codex_directory())
     parser.add_argument('directory', nargs='?', type=Path, help='legacy skills directory for the selected harness')
     args = parser.parse_args()
     root = Path(__file__).resolve().parent
@@ -254,41 +346,56 @@ def main():
         plan.append(('claude', (args.directory or args.claude_dir).expanduser()))
     if args.codex or args.both:
         plan.append(('codex', (args.directory or args.codex_dir).expanduser()))
+    try:
+        targets = [validate_destination(root / 'second-wind', parent, harness) for harness, parent in plan]
+    except (ValueError, OSError, RuntimeError) as exc:
+        parser.exit(2, f'install: {exc}\n')
+    links = [args.link if args.link is not None else target.is_symlink() for target in targets]
     if args.dry_run:
-        for harness, parent in plan:
-            target = parent / 'second-wind'
-            print(f"Would {'link' if args.link else 'update' if target.exists() else 'install'} {target}")
+        for target, link in zip(targets, links):
+            print(f"Would {'link' if link else 'update' if target.exists() else 'install'} {target}")
         print('Dry run: nothing was changed.')
         return
     was_set_up = (state_dir() / 'config.json').exists()
     try:
-        for harness, parent in plan:
-            target = install(root/'second-wind', parent, args.link, harness)
-            write_record(root, harness, target, args.link)
+        for (harness, parent), link in zip(plan, links):
+            target = install(root/'second-wind', parent, link, harness)
+            write_record(root, harness, target, link)
             if harness == 'codex':
                 legacy = parent / 'codex-wind'
-                if legacy.exists() or legacy.is_symlink():
+                if named_skill(legacy, 'codex-wind') and not (legacy / ".git").exists():
                     backup_root = state_dir() / 'backups'
                     backup_root.mkdir(parents=True, exist_ok=True, mode=0o700)
                     backup = backup_root / ('codex-wind-install-' + str(time.time_ns()))
                     shutil.move(str(legacy), str(backup))
                     print(f'Archived former Codex Wind installation to {backup}')
+                elif legacy.exists() or legacy.is_symlink():
+                    print(f"Unrecognised former install left in place at {legacy}")
+                for name in (".agents", ".codex"):
+                    other = Path.home() / name / "skills" / "second-wind"
+                    if other.exists() and other.resolve() != target.resolve() and named_skill(other):
+                        print(f"Another Codex copy exists at {other}. Keep only the copy you intend to use.")
+        other_installs = [path for key in ("claude", "codex") if (path := recorded(key))]
+        cli = launcher(targets + other_installs)
     except (ValueError, OSError) as exc:
         parser.exit(2, f'install: {exc}\n')
-    print('Restart the selected harness to load its skill. See README.md for account setup.')
     if args.quiet:
         return
-    skill = plan[0][1] / 'second-wind'
+    command = shlex.quote(str(cli)) if cli else "python3 " + shlex.quote(str(targets[0] / "scripts/second_wind.py"))
     print()
-    print('Next:')
+    print("Restart " + " and ".join("Claude Code" if h == "claude" else "Codex" for h, _ in plan)
+          + " to load Second Wind.")
+    if args.both or args.codex:
+        print("In Codex, select Second Wind or type $second-wind in the CLI.")
+    if args.both or args.claude:
+        print("In Claude Code, type /second-wind.")
     if was_set_up:
-        print(f'  1. Restart {" and ".join("Claude Code" if h == "claude" else "Codex" for h, _ in plan)}.')
-        print(f'  2. Check everything still works:  python3 "{skill}/scripts/health.py"')
+        print("Your configuration and history are in place. Check your accounts without sending a task.")
     else:
-        print(f'  1. Restart {" and ".join("Claude Code" if h == "claude" else "Codex" for h, _ in plan)}.')
-        print('  2. Say: set up Second Wind. It finds your accounts and asks before it changes anything.')
-        print(f'  3. Any time, see what needs you:  python3 "{skill}/scripts/health.py"')
-    print(f'Later, to update:  python3 "{skill}/scripts/update.py"')
+        print("Start here to connect your first account. No sign-ins, hooks or background jobs were changed.")
+    print(f"  {command} start")
+    if (Path.home() / ".codex-wind/config.json").is_file():
+        print(f"To import Codex Wind accounts and history, run {command} migrate-codex-wind")
 
 
 if __name__ == '__main__':

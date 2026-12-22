@@ -1,0 +1,4 @@
+interface:
+  display_name: "Second Wind"
+  short_description: "Check accounts or delegate a review or a task"
+  default_prompt: "Use $second-wind to show my available accounts and help me choose a review or work session."

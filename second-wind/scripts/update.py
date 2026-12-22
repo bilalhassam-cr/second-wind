@@ -15,7 +15,7 @@ import argparse
 import hashlib
 import json
 import os
-import shutil
+import tempfile
 import subprocess
 import sys
 import time
@@ -65,7 +65,8 @@ def toplevel(folder):
     if not folder or not os.path.isdir(folder):
         return ""
     code, out, _ = git(folder, "rev-parse", "--show-toplevel")
-    return out if code == 0 and os.path.isfile(os.path.join(out, "install.py")) else ""
+    return out if code == 0 and all(os.path.isfile(os.path.join(out, name)) for name in (
+        "install.py", "second-wind/SKILL.md", "second-wind/scripts/second_wind.py")) else ""
 
 
 def find_source(record=None, clone=False):
@@ -83,20 +84,37 @@ def find_source(record=None, clone=False):
                    "--check to fetch a fresh one into ~/.second-wind/source.")
     target = os.path.join(swlib.sw_home(), "source")
     url = record.get("url") or REPOSITORY
-    # Whatever is there is not a checkout, or the loop above would have taken
-    # it: the remains of a clone that was cut short. It is our own folder.
-    shutil.rmtree(target, ignore_errors=True)
-    try:
-        done = subprocess.run(["git", "clone", "--quiet", url, target], capture_output=True,
-                              text=True, timeout=300, env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
-    except FileNotFoundError:
-        raise Stop("git is not installed, and updating needs it.")
-    except subprocess.SubprocessError:
-        shutil.rmtree(target, ignore_errors=True)
-        raise Stop("fetching %s took too long and was stopped. Try again on a better connection." % url)
-    if done.returncode:
-        shutil.rmtree(target, ignore_errors=True)
-        raise Stop("could not fetch %s: %s" % (url, done.stderr.strip()[-200:]))
+    if not isinstance(url, str) or url.startswith("-"):
+        raise Stop("The recorded repository address is invalid.")
+    if os.path.islink(target) or os.path.lexists(os.path.join(target, ".git")):
+        raise Stop("The source location is a link or a different checkout. It was left alone.")
+    os.makedirs(swlib.sw_home(), mode=0o700, exist_ok=True)
+    # Validate a new clone before touching an existing directory. A directory
+    # with that name may hold unsaved files from an earlier recovery.
+    with tempfile.TemporaryDirectory(prefix=".fetch-", dir=swlib.sw_home()) as stage:
+        try:
+            done = subprocess.run(["git", "clone", "--quiet", "--", url, stage], capture_output=True,
+                                  text=True, timeout=300, env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
+        except FileNotFoundError:
+            raise Stop("git is not installed, and updating needs it.")
+        except subprocess.SubprocessError:
+            raise Stop("Fetching the checkout timed out. The previous source was left alone.")
+        if done.returncode or not toplevel(stage):
+            raise Stop("Could not fetch a valid Second Wind checkout. The previous source was left alone.")
+        backup = None
+        if os.path.lexists(target):
+            folder = os.path.join(swlib.sw_home(), "backups")
+            os.makedirs(folder, mode=0o700, exist_ok=True)
+            backup = os.path.join(folder, "source-before-update-%d" % time.time_ns())
+            os.rename(target, backup)
+        try:
+            os.rename(stage, target)
+        except OSError:
+            if backup:
+                os.rename(backup, target)
+            raise
+    if backup:
+        print("Kept the previous source at %s." % swlib.tilde(backup))
     return target
 
 
@@ -111,7 +129,9 @@ def state(source, fetch=True):
         code, _, err = git(source, "fetch", "--quiet", upstream.split("/", 1)[0], timeout=120)
         if code:
             raise Stop("could not reach the repository: %s" % (err[-200:] or "no reason given"))
-    _, count, _ = git(source, "rev-list", "--count", "HEAD..@{u}")
+    code, count, _ = git(source, "rev-list", "--count", "HEAD..@{u}")
+    if code or not count.isdigit():
+        raise Stop("Cannot compare this checkout with its upstream. No changes made.")
     _, subjects, _ = git(source, "log", "--format=%s", "--max-count=12", "HEAD..@{u}")
     return {"behind": int(count or 0), "subjects": subjects.splitlines(), "upstream": upstream}
 
@@ -134,20 +154,23 @@ def save_check(behind, error=""):
 
 
 def digest(skill):
-    """What an install contains, as one hash: its scripts, SKILL.md and
-    VERSION. Two installs with the same hash are the same version, whatever
-    any record says about either."""
+    """Include instructions, plugin assets and agent metadata, as well as code."""
     found = hashlib.sha256()
     names = []
-    for folder, _, files in os.walk(os.path.join(skill, "scripts")):
-        if "__pycache__" in folder:
-            continue
-        names += [os.path.join(folder, name) for name in files if name.endswith((".py", ".sh"))]
-    names += [os.path.join(skill, "SKILL.md"), os.path.join(skill, "VERSION")]
+    for folder, directories, files in os.walk(skill):
+        directories[:] = [name for name in directories
+                          if name not in ("__pycache__", ".git", "node_modules")]
+        names.extend(os.path.join(folder, name) for name in files
+                     if not name.endswith(".pyc") and name not in (".DS_Store", ".env"))
     for path in sorted(names):
         try:
-            with open(path, "rb") as handle:
-                found.update(os.path.relpath(path, skill).encode() + b"\0" + handle.read())
+            found.update(os.path.relpath(path, skill).encode() + b"\0")
+            if os.path.islink(path):
+                found.update(os.readlink(path).encode())
+            elif os.path.isfile(path):
+                with open(path, "rb") as handle:
+                    for block in iter(lambda: handle.read(65536), b""):
+                        found.update(block)
         except OSError:
             continue
     return found.hexdigest()
@@ -157,16 +180,28 @@ def known_installs(source, record):
     """Every install on this machine as ``{harness: {path, link}}``: what the
     installer recorded, and for an install older than the record, the default
     skill folders and this one."""
-    installs = dict(record.get("installs") or {})
+    entries = record.get("installs")
+    installs = {name: row for name, row in (entries.items() if isinstance(entries, dict) else ())
+                if name in ("codex", "claude") and isinstance(row, dict)
+                and isinstance(row.get("path"), str) and os.path.isabs(row["path"])
+                and os.path.basename(row["path"]) == "second-wind"}
     codex_home = os.environ.get("CODEX_HOME") or os.path.join(swlib.HOME, ".codex")
+    paths = [os.path.join(home, "skills", "second-wind") for home in (
+        os.path.join(swlib.HOME, ".agents"), codex_home, os.path.join(swlib.HOME, ".codex"))]
+    if os.environ.get("CODEX_HOME"):
+        paths.insert(0, paths[1])
     defaults = {"claude": os.path.join(swlib.HOME, ".claude", "skills", "second-wind"),
-                "codex": os.path.join(codex_home, "skills", "second-wind")}
+                "codex": next((path for path in paths if os.path.isfile(os.path.join(path, "SKILL.md"))),
+                              paths[0])}
     recorded = {os.path.realpath(entry.get("path") or "") for entry in installs.values()}
     if os.path.realpath(SKILL_DIR) not in recorded | {os.path.realpath(path) for path in defaults.values()}:
-        defaults["custom"] = SKILL_DIR  # a skills folder given to the installer by hand
+        if SKILL_DIR in paths:
+            defaults["codex"] = SKILL_DIR
+        elif os.path.realpath(SKILL_DIR) != os.path.realpath(os.path.join(source, "second-wind")):
+            defaults["custom"] = SKILL_DIR  # a skills folder given to the installer by hand
     inside = os.path.realpath(os.path.join(source, "second-wind"))
     for harness, path in defaults.items():
-        if harness in installs or not os.path.isfile(os.path.join(path, "SKILL.md")):
+        if harness in installs or not os.path.isfile(os.path.join(path, "scripts", "second_wind.py")):
             continue
         installs[harness] = {"path": path,
                              "link": os.path.islink(path) or os.path.realpath(path) == inside}
@@ -221,10 +256,12 @@ def main(argv=None):
                     help="with --check: print nothing, only record the answer for the health report")
     a = ap.parse_args(argv)
     record = read_record()
+    if a.quiet:
+        a.check = True
     try:
         source = find_source(record, clone=not a.check)
         found = state(source)
-    except Stop as stop:
+    except (Stop, OSError) as stop:
         save_check(None, str(stop))
         if not a.quiet:
             print("second-wind: %s" % stop, file=sys.stderr)
@@ -250,8 +287,10 @@ def main(argv=None):
         print('Install with: python3 "%s"' % os.path.abspath(__file__))
         return 0
     try:
-        code, dirty, _ = git(source, "status", "--porcelain", "--untracked-files=no")
-        if dirty and found["behind"]:
+        code, dirty, _ = git(source, "status", "--porcelain", "--untracked-files=normal")
+        if code:
+            raise Stop("Cannot verify the checkout. It was left alone.")
+        if dirty:
             raise Stop("%s has changes that are not committed, so it was left alone. Commit or "
                        "discard them, then update again." % swlib.tilde(source))
         if not a.yes:
@@ -267,15 +306,21 @@ def main(argv=None):
                            % (err[-200:] or "git refused"))
         for line in reinstall(source, record):
             print(line)
-    except Stop as stop:
+    except (Stop, OSError) as stop:
         print("second-wind: %s" % stop, file=sys.stderr)
         return 2
-    save_check(len(stale_copies(source, record)))
+    remaining = stale_copies(source, record)
+    save_check(len(remaining))
+    if remaining:
+        print("Some installed files still differ. Check %s." % ", ".join(remaining), file=sys.stderr)
+        return 2
     try:
         # The scheduled refresh runs a copy of the readers; bring it along.
-        swlib.sync_runtime(os.path.join(source, "second-wind"))
-    except Exception:
-        pass
+        if os.path.isdir(swlib.runtime_dir()):
+            swlib.sync_runtime(os.path.join(source, "second-wind"))
+    except OSError as exc:
+        print("Updated the skill, but could not refresh the existing reader scripts: %s" % exc, file=sys.stderr)
+        return 2
     print("Updated. Restart Claude Code or Codex to load it.")
     if os.path.exists(os.path.join(swlib.sw_home(), "bridge", "heartbeat.json")) and \
             os.path.exists(os.path.join(swlib.HOME, "Library", "LaunchAgents", "com.second-wind.bot-bridge.plist")):

@@ -1,0 +1,6 @@
+#!/bin/sh
+# From a checkout. The installed equivalent is ~/.second-wind/bin/second-wind.
+set -eu
+# shellcheck disable=SC1007
+HERE=$(CDPATH= cd "$(dirname "$0")" && pwd)
+exec python3 "$HERE/second-wind/scripts/second_wind.py" "$@"
