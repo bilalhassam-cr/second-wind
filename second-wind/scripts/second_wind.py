@@ -1534,8 +1534,11 @@ def run_grokbot(args, config, profile):
                                         getattr(client, "saw_busy", False))
         try:
             if client and path:
+                result = ("unsent" if phase == "before" or rejected is not None else
+                          "uncertain" if phase == "sending" else
+                          "complete" if code in (0, 4) else "pending")
                 finish_grokbot(client, config, profile, status, path, workspace, mode, prompt,
-                               output, code, started, diagnostics, bot, delivery=delivery)
+                               output, code, started, diagnostics, bot, delivery=delivery, result=result)
                 if state:
                     state["started"] = bool(state.get("started") or getattr(client, "saw_busy", False))
                     if not was_interrupted:
@@ -1559,14 +1562,14 @@ def run_grokbot(args, config, profile):
 
 
 def finish_grokbot(client, config, profile, status, path, workspace, mode, prompt,
-                   output, code, started, diagnostics, bot, printed="", delivery=""):
+                   output, code, started, diagnostics, bot, printed="", delivery="", result=""):
     if code == 4:
         diagnostics += "Grok Bot returned an empty reply.\n"
     output, prompt, diagnostics = map(client.scrub, (output, prompt, diagnostics))
     record_exchange(path, name=profile["_role"], profile=profile, status=status,
                     workspace=workspace, mode=mode, command=["grokbot", bot], prompt=prompt,
                     output=output, returncode=code, elapsed=time.monotonic() - started,
-                    diagnostics=diagnostics + delivery, config=config)
+                    diagnostics=diagnostics + delivery, config=config, delivery=result)
     if output:
         remaining = output[len(client.scrub(printed)):].lstrip("\n") if printed else output
         if remaining:
@@ -1655,7 +1658,8 @@ def check_grokbot(args):
                 finish_grokbot(client, config, profile, status, path, workspace,
                                state.get("mode", "review") if state else "review",
                                "Collect replies after the saved cursor; no message sent.",
-                               texts, code, started, diagnostics, bot, delivery=delivery)
+                               texts, code, started, diagnostics, bot, delivery=delivery,
+                               result="complete" if phase == "settled" else "pending")
             elif diagnostics:
                 print(diagnostics.rstrip(), file=sys.stderr)
             if client and state and phase not in ("error", "interrupted"):
@@ -1857,13 +1861,25 @@ def command_update(args: argparse.Namespace) -> int:
 
 
 def parser() -> argparse.ArgumentParser:
-    root = argparse.ArgumentParser(prog="second-wind")
+    root = argparse.ArgumentParser(
+        prog="second-wind", formatter_class=argparse.RawDescriptionHelpFormatter,
+        description="Choose an account for a review or a task. With no command, show the offline overview.",
+        epilog="""Start with one signed-in client
+  second-wind init codex
+  second-wind status codex
+  second-wind run codex --review --dry-run
+
+Use 'second-wind COMMAND --help' for options. A dry run sends nothing.""")
     try:
         release = (Path(__file__).resolve().parents[1] / "VERSION").read_text().strip()
     except OSError:
         release = "unknown"
     root.add_argument("--version", action="version", version="second-wind " + release)
-    commands = root.add_subparsers(dest="command", required=True)
+    commands = root.add_subparsers(dest="command", required=True, title="commands", metavar="COMMAND")
+    if __name__ == "__main__":
+        sys.modules.setdefault("second_wind", sys.modules[__name__])
+    from onboarding import add_commands
+    add_commands(commands, release)
     status = commands.add_parser("status", help="verify configured subscription identities without a model request")
     status.add_argument("account", nargs="?")
     status.add_argument("--json", action="store_true")
@@ -1906,6 +1922,11 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--resume", help="continue a native Claude or Codex session UUID")
     run.add_argument("--session-result", help="write native session metadata to a private JSON file")
     run.set_defaults(handler=command_run)
+    history = commands.add_parser("history", help="summarise local calls, replies and median duration")
+    history.add_argument("days", nargs="?", type=int, default=7, help="look back this many days (default 7)")
+    history.add_argument("--account", help="filter by the account name recorded in the ledger")
+    history.add_argument("--json", action="store_true")
+    history.set_defaults(handler=lambda args: _sibling("report").history(args))
     health = commands.add_parser("health", help="what needs you, and the fix for each")
     health.add_argument("--json", action="store_true")
     health.add_argument("--tidy", action="store_true")
@@ -1934,13 +1955,6 @@ def parser() -> argparse.ArgumentParser:
     grokbot.add_argument("--default")
     grokbot.add_argument("--label")
     grokbot.set_defaults(handler=command_grokbot)
-    if __name__ == "__main__":
-        sys.modules.setdefault("second_wind", sys.modules[__name__])
-    scripts_dir = str(Path(__file__).resolve().parent)
-    if scripts_dir not in sys.path:
-        sys.path.insert(0, scripts_dir)
-    from onboarding import add_commands
-    add_commands(commands, release)
     from bot_bridge import add_parser
     add_parser(commands)
     from muse import add_parser as add_muse

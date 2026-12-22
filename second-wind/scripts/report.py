@@ -84,9 +84,15 @@ def parse_ts(ts):
 def load_rows(logdir, days):
     cutoff = time.time() - days * 86400
     rows = []
+    # The writer uses the local month while timestamps are UTC. Leave a
+    # margin at month boundaries and always inspect other ledger formats.
+    first_month = time.strftime("%Y-%m", time.gmtime(cutoff - 86400))
     for path in sorted(glob.glob(os.path.join(logdir, "*.jsonl"))):
+        filename = os.path.basename(path)
+        if re.fullmatch(r"\d{4}-(?:0[1-9]|1[0-2])\.jsonl", filename) and filename[:7] < first_month:
+            continue
         try:
-            handle = open(path)
+            handle = open(path, encoding="utf-8", errors="replace")
         except OSError:
             continue
         with handle:
@@ -98,9 +104,64 @@ def load_rows(logdir, days):
                     row = json.loads(line)
                 except Exception:
                     continue
-                if parse_ts(row.get("ts", "")) >= cutoff:
+                if isinstance(row, dict) and parse_ts(row.get("ts", "")) >= cutoff:
                     rows.append(row)
     return rows
+
+
+def history(args):
+    """Aggregate ledger metadata only. Never open an exchange or a live client."""
+    from statistics import median
+    if not 1 <= args.days <= 36500:
+        raise ValueError("Choose a period between 1 and 36500 days.")
+    groups = {}
+    for row in load_rows(log_dir(), args.days):
+        name = row.get("worker")
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", name):
+            name = "unknown"
+        if args.account and name != args.account:
+            continue
+        data = groups.setdefault(name, {"name": name, "calls": 0, "replies": 0, "failed": 0,
+                                        "incomplete": 0, "unknown": 0, "durations": []})
+        data["calls"] += 1
+        code = row.get("exit")
+        if row.get("delivery") in ("pending", "uncertain"):
+            data["incomplete"] += 1
+        elif type(code) is not int:
+            data["unknown"] += 1
+        elif code != 0 or row.get("delivery") == "unsent":
+            data["failed"] += 1
+        elif (swlib.number(row.get("reply_bytes")) or 0) > 0:
+            data["replies"] += 1
+            duration = swlib.number(row.get("duration_s"))
+            if duration is not None and duration >= 0:
+                data["durations"].append(duration)
+        else:
+            data["unknown"] += 1
+    result = []
+    for name in sorted(groups):
+        row = groups[name]
+        times = row.pop("durations")
+        row["median_reply_seconds"] = round(median(times), 2) if times else None
+        result.append(row)
+    if args.json:
+        print(json.dumps({"days": args.days, "accounts": result}, indent=2))
+        return 0
+    if not result:
+        print("No matching calls in the last %d days." % args.days)
+        return 0
+    print("Last %d days · local calls, including reply checks" % args.days)
+    width = max(10, max(len(name) for name in groups))
+    print(f"{'Account':<{width}}  Calls  Replies  Failed  Incomplete  Unknown   Median")
+    for row in result:
+        seconds = row["median_reply_seconds"]
+        elapsed = "%gs" % seconds if seconds is not None else "-"
+        print(f"{row['name']:<{width}}  {row['calls']:>5}  {row['replies']:>7}  {row['failed']:>6}"
+              f"  {row['incomplete']:>10}  {row['unknown']:>7}  {elapsed:>7}")
+    print("Median covers successful replies. Verify the actual work separately.")
+    if any(row["incomplete"] for row in result):
+        print("Incomplete means pending or uncertain at that time. Use start to see what still needs collection.")
+    return 0
 
 
 def summary_lines(rows, days, details=True):
@@ -109,21 +170,26 @@ def summary_lines(rows, days, details=True):
     details, the directory names and exchange paths stay out: the exchange file
     is named after the directory it ran in, so the path names the project."""
     if not rows:
-        return ["PASS second-wind: nothing delegated in %d days "
-                "(the primary account carried all the work)" % days]
+        return ["PASS second-wind: no logged calls in %d days." % days]
 
+    if not details:
+        names = {}
+        rows = [dict(row, worker=public_worker(row.get("worker"), names)) for row in rows]
     by_worker = Counter(r.get("worker", "?") for r in rows)
     by_mode = Counter(r.get("mode", "?") for r in rows)
-    fails = [r for r in rows if r.get("exit", 0) != 0]
+    incomplete = [r for r in rows if r.get("delivery") in ("pending", "uncertain")]
+    fails = [r for r in rows if r.get("exit", 0) != 0 and r.get("delivery") not in ("pending", "uncertain")]
     missing = [r for r in rows if not os.path.exists(r.get("exchange", ""))]
     secs = sum(r.get("duration_s", 0) for r in rows)
 
     parts = ", ".join("%d %s" % (n, w) for w, n in by_worker.most_common())
     modes = ", ".join("%d %s" % (n, m) for m, n in by_mode.most_common())
-    status = "WARN" if (fails or missing) else "PASS"
-    out = ["%s second-wind: %d calls in %d days (%s; %s), %dm of work moved off "
-           "the primary account, %d failed"
+    status = "WARN" if (fails or missing or incomplete) else "PASS"
+    out = ["%s second-wind: %d calls in %d days (%s, %s), %dm elapsed, %d failed"
            % (status, len(rows), days, parts, modes, secs // 60, len(fails))]
+    if incomplete:
+        out.append("%d pending or uncertain at the time of the call. Check current state before retrying."
+                   % len(incomplete))
 
     if fails:
         out.append("")
@@ -166,7 +232,8 @@ def summary_lines(rows, days, details=True):
                           if details else ""))
 
     thin = [r for r in rows if r.get("prompt_bytes", 0) > 4000
-            and r.get("reply_bytes", 0) < 500 and r.get("exit", 0) == 0]
+            and r.get("reply_bytes", 0) < 500 and r.get("exit", 0) == 0
+            and r.get("delivery") not in ("pending", "uncertain")]
     if thin:
         out.append("")
         out.append("Worth a look: %d call(s) sent a large prompt and got a thin "
@@ -198,19 +265,29 @@ def environment_lines(details=True):
     return lines
 
 
+def public_worker(name, mapping):
+    """A label or custom account name can identify a client or a person."""
+    if name in swlib.ROLES:
+        return name
+    return mapping.setdefault(str(name), "profile-%d" % (1 + len(mapping)))
+
+
 def status_lines(details=True):
     """Every refresh-status file. In full with details, because one stale line
     explains most of the faults people report. Without them, the kind of status
     only: a FAILED line can quote the client's screen or an exception's path."""
     out = []
+    names = {}
     for path in sorted(glob.glob(os.path.join(swlib.sw_home(),
                                               "refresh-status-*.txt"))):
         role = os.path.basename(path)[len("refresh-status-"):-len(".txt")]
+        if not details:
+            role = public_worker(role, names)
         try:
             with open(path) as handle:
                 text = handle.read().strip()
         except OSError as exc:
-            out.append("- %s: unreadable (%s)" % (role, exc))
+            out.append("- %s: unreadable" % role + (" (%s)" % exc if details else ""))
             continue
         age = swlib.short_age(time.time() - os.path.getmtime(path))
         lines = [line for line in text.splitlines() if line.strip()]
@@ -227,6 +304,20 @@ def status_lines(details=True):
 
 
 def accounts_table(details=True):
+    if not details:
+        # The live presentation can contain account labels and profile paths.
+        # Build the share version only from known client types and counts.
+        cfg = swlib.load_config()
+        kinds = Counter("codex" if role in swlib.CODEX_ROLES else
+                        "claude" if role in swlib.CLAUDE_ROLES else role
+                        for role in swlib.enabled_roles(cfg))
+        for profile in (cfg.get("accounts") or {}).values():
+            if not isinstance(profile, dict):
+                continue
+            kind = profile.get("kind", "claude")
+            if kind in ("claude", "codex", "grok", "antigravity", "cursor", "muse", "grokbot"):
+                kinds[kind] += 1
+        return "\n".join("%-14s %d" % pair for pair in sorted(kinds.items())) or "No enabled accounts."
     script = os.path.join(HERE, "setup.py")
     if not os.path.exists(script):
         return "setup.py is not next to report.py, so no table could be produced."
@@ -350,7 +441,7 @@ PRIVACY = [
     "",
     "In: the operating system and client versions, which workers are enabled and",
     "at what level, the kind of status each reader last reported, the accounts",
-    "table with addresses replaced and timezones removed, how many delegations",
+    "table by client type, how many delegations",
     "went to each worker in each mode and how many failed, and the field notes:",
     "setup commands with flags and fixed values only, which settings changed",
     "(names, not values), --check faults and warnings reduced to a kind, reader",
@@ -376,13 +467,14 @@ def share_file(rows, days, logdir, path=SHARE_PATH, details=False):
     parts += ["", "## Accounts", "", "```", accounts_table(details=details), "```"]
     parts += ["", "## Delegations, last %d days" % days, ""]
     if not os.path.isdir(logdir):
-        parts.append("There is no log directory at %s." % swlib.tilde(logdir))
+        parts.append("There is no log directory at %s." % swlib.tilde(logdir) if details
+                     else "There is no log directory.")
     else:
         parts += ["```"] + summary_lines(rows, days, details=details) + ["```"]
 
     parts += ["", "## Field notes", ""] + field_note_lines()
 
-    fails = [r for r in rows if r.get("exit", 0) != 0]
+    fails = [r for r in rows if r.get("exit", 0) != 0 and r.get("delivery") not in ("pending", "uncertain")]
     parts += ["", "## Failed exchanges", ""]
     if not fails:
         parts.append("None in this period.")
@@ -418,7 +510,7 @@ def main(argv):
             share = True
         elif arg == "--with-details":
             details = True
-        elif arg.isdigit() and int(arg) > 0:
+        elif arg.isdigit() and len(arg) <= 5 and 0 < int(arg) <= 36500:
             days = int(arg)
         else:
             sys.stderr.write("usage: report.py [days] [--share] [--with-details]\n")

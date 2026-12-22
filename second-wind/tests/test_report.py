@@ -88,6 +88,39 @@ class ShareFilePrivacy(unittest.TestCase):
         self.assertIn("setup --check", text)
         self.assertIn("1 failed", text)
 
+    def test_a_named_profile_is_anonymous_in_the_default_share_file(self):
+        import swlib
+        cfg = swlib.load_config()
+        cfg["accounts"] = {"ProjectName": {"kind": "codex", "label": "Private Client"}}
+        swlib.write_json_atomic(swlib.config_path(), cfg)
+        swlib.write_text_atomic(swlib.status_path("named-ProjectName"), "LOGIN EXPIRED")
+        self.rows[0]["worker"] = "ProjectName"
+        report.share_file(self.rows, 7, self.logdir, path=self.path)
+        self.assertNotIn("ProjectName", self.read())
+        self.assertNotIn("Private Client", self.read())
+        self.assertIn("profile-1", self.read())
+
+    def test_history_separates_replies_from_receipts_and_never_shows_paths(self):
+        row = self.rows[0]
+        data = [dict(row, exit=0, duration_s=11), dict(row, exit=0, duration_s=23),
+                dict(row, exit=0, reply_bytes=0, delivery="pending"),
+                dict(row, exit=124, delivery="uncertain"), dict(row, exit=130), dict(row, exit=None)]
+        with open(os.path.join(self.logdir, "ledger.jsonl"), "w") as stream:
+            stream.write("[]\nbroken\n")
+            for item in data:
+                stream.write(json.dumps(item) + "\n")
+        done = subprocess.run([sys.executable, os.path.join(SCRIPTS, "second_wind.py"),
+                               "history", "7", "--json"], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn("SecretProject", done.stdout)
+        self.assertEqual(json.loads(done.stdout)["accounts"], [
+            {"name": "codex", "calls": 6, "replies": 2, "failed": 1, "incomplete": 2,
+             "unknown": 1, "median_reply_seconds": 17}])
+        text = "\n".join(report.summary_lines(data[:4], 7))
+        self.assertIn("2 pending or uncertain", text)
+        self.assertIn("0 failed", text)
+        self.assertTrue(text.startswith("WARN"))
+
     def test_with_details_puts_them_back(self):
         report.share_file(self.rows, 7, self.logdir, path=self.path, details=True)
         text = self.read()

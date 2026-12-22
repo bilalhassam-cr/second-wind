@@ -350,7 +350,7 @@ def check(args):
                 path = sw.exchange_path(config, profile["_role"], workspace)
                 finish(config, profile, path, workspace, state.get("mode", "review"),
                        "Collect replies to the last message; no message sent.", output, code, started,
-                       diagnostics, delivery)
+                       diagnostics, delivery, "complete" if outcome == "settled" else "pending")
             elif diagnostics:
                 print(diagnostics.rstrip(), file=sys.stderr)
             if not interrupted:

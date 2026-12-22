@@ -464,6 +464,9 @@ class GrokBotTests(unittest.TestCase):
         self.assertEqual(result.returncode, 124, result.stderr)
         self.assertIn('may have been delivered', result.stderr)
         self.assertEqual(len(self.messages), 1)
+        ledger = next((self.home / "log").glob("*.jsonl"))
+        self.assertEqual(json.loads(ledger.read_text())["delivery"], "uncertain")
+        self.assertIn("## Attempted prompt", next((self.home / "log").glob("*.md")).read_text())
 
     def test_session_lookup_has_deadline(self):
         self.delay_session = 15
