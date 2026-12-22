@@ -240,25 +240,28 @@ def auth_status(profile: dict[str, Any], *, inspect=True) -> dict[str, Any]:
 
 
 def claude_sign_in(profile):
+    import shlex
+    env = clean_env(profile)
     proc = subprocess.run(
         [claude_binary(), "auth", "status", "--json"],
-        env=clean_env(profile),
+        env=env,
         text=True,
         capture_output=True,
         timeout=20,
         check=False,
     )
-    if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout).strip() or f"exit {proc.returncode}"
-        raise WindError(f"Claude authentication check failed: {detail}")
     try:
         result = json.loads(proc.stdout[proc.stdout.index("{"):])
-    except (ValueError, json.JSONDecodeError) as exc:
-        raise WindError("Claude authentication check returned invalid JSON") from exc
+    except ValueError:
+        raise WindError("Claude authentication check failed. Run claude auth status for this profile.") from None
     if not isinstance(result, dict):
         raise WindError("Claude authentication check did not return an object")
     if result.get("loggedIn") is not True:
-        raise WindError("Claude profile is not signed in")
+        prefix = ("CLAUDE_CONFIG_DIR=" + shlex.quote(env["CLAUDE_CONFIG_DIR"]) + " "
+                  if env.get("CLAUDE_CONFIG_DIR") else "env -u CLAUDE_CONFIG_DIR ")
+        raise WindError(f"Claude profile is not signed in. Run {prefix}claude auth login")
+    if proc.returncode:
+        raise WindError(f"Claude authentication check failed (exit {proc.returncode}).")
     if result.get("authMethod") != "claude.ai":
         raise WindError(
             f"Claude profile uses {result.get('authMethod') or 'unknown auth'}, not claude.ai subscription authentication"
@@ -327,9 +330,11 @@ def other_auth_status(profile: dict[str, Any], kind: str, *, inspect=True) -> di
                           text=True, input="", capture_output=True, start_new_session=True,
                           timeout=60 if kind == "antigravity" else 30, check=False)
     output = proc.stdout + proc.stderr
-    if proc.returncode or re.search(r"not (?:logged|signed) in|unauthenticated|login required|"
-                                    r"please sign in|authentication required", output, re.I):
-        raise WindError(f"{kind} authentication check failed: {output.strip()[:1000]}")
+    signed_out = re.search(r"not (?:logged|signed) in|unauthenticated|login required|"
+                           r"please sign in|authentication required", output, re.I)
+    if proc.returncode or signed_out:
+        reason = "Not logged in" if signed_out else f"exit {proc.returncode}"
+        raise WindError(f"{kind} authentication check failed: {reason}. Check this profile's sign-in.")
     if "login-status" in features and not re.search(r"\b(?:signed|logged) in\b", output, re.I):
         raise WindError("Antigravity did not confirm its sign-in. Check agy login --status.")
     if kind == "cursor" and profile.get("auth") == "api_key":

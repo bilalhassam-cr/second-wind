@@ -342,10 +342,17 @@ class Screen:  # a client running on a PTY, and the text it has painted
         self.rows, self.cols = rows, cols
         self.pid = self.fd = None
         self.chunks, self.closed = [], False
+        self.reader_home = None
 
     def start(self):
         import swlib
+        import tempfile
         env = swlib.client_env()
+        # Older installed hooks do not recognise SECOND_WIND_CHILD.
+        # Hide our live config from the interactive client, without changing
+        # the vendor's HOME, signed-in profile or the parent's output paths.
+        self.reader_home = tempfile.TemporaryDirectory(prefix="second-wind-reader-")
+        env["SW_HOME"] = self.reader_home.name
         env["TERM"] = "xterm-256color"
         for key in self.env_drop:
             env.pop(key, None)
@@ -426,11 +433,19 @@ class Screen:  # a client running on a PTY, and the text it has painted
             self.closed = True
 
     def close(self):
-        """SIGKILL. TypeError covers a screen that never started."""
-        try:
-            os.kill(self.pid, signal.SIGKILL)
-            os.close(self.fd)
-            os.waitpid(self.pid, 0)
-        except (OSError, TypeError):
-            pass
+        """Always close the descriptor, including after a client already exited."""
+        import contextlib
+        if self.pid is not None:
+            with contextlib.suppress(OSError):
+                os.kill(self.pid, signal.SIGKILL)
+        if self.fd is not None:
+            with contextlib.suppress(OSError):
+                os.close(self.fd)
+        if self.pid is not None:
+            with contextlib.suppress(OSError):
+                os.waitpid(self.pid, 0)
+        self.pid = self.fd = None
+        if self.reader_home is not None:
+            self.reader_home.cleanup()
+            self.reader_home = None
         self.closed = True

@@ -119,6 +119,8 @@ def check_for_update(cfg):
 
 
 def main():
+    if os.environ.get("SECOND_WIND_CHILD") == "1":
+        return 0
     raw = ""
     try:
         raw = sys.stdin.read()

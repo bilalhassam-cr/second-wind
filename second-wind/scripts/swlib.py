@@ -138,6 +138,9 @@ CLIENT_OVERRIDES = (
 def client_env():
     """Drop even custom bot credential variables before starting other clients."""
     env = os.environ.copy()
+    # Cursor can load Claude hooks. Readers and delegated workers must not
+    # re-enter our own briefing, routing or handover hooks.
+    env["SECOND_WIND_CHILD"] = "1"
     for key in VENDOR_KEYS + CLIENT_OVERRIDES:
         env.pop(key, None)
     profiles = load_config().get("accounts")

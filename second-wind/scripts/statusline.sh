@@ -6,6 +6,7 @@
 # to the status bar and to nothing else, so an interactive session is the only
 # place those numbers can be had without opening a second one.
 input=$(cat)
+[ "${SECOND_WIND_CHILD:-}" = 1 ] && exit 0
 umask 077
 SW_HOME="${SW_HOME:-$HOME/.second-wind}"
 CFG="$SW_HOME/config.json"

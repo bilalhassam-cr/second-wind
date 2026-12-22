@@ -538,6 +538,29 @@ class ProviderKeyTests(unittest.TestCase):
         finally:
             shutil.rmtree(folder, ignore_errors=True)
         self.assertIn("CLAUDECODE", self.seen["env_drop"])
+        self.assertIn('{"disableAllHooks":true}', self.seen["argv"])
+        self.assertIn("--strict-mcp-config", self.seen["argv"])
+
+
+class ReaderIsolation(unittest.TestCase):
+    def test_pty_cannot_see_parent_state_or_start_another_refresh(self):
+        import time
+        import sys
+        screen = ptyreader.Screen([sys.executable, "-c",
+                 "import os; print(os.environ['SECOND_WIND_CHILD'],os.environ['SW_HOME'],flush=True)"])
+        try:
+            screen.start()
+            folder = screen.reader_home.name
+            self.assertNotEqual(folder, swlib.sw_home())
+            self.assertEqual(os.listdir(folder), [])
+            end = time.time() + 5
+            while not screen.closed and time.time() < end:
+                screen.pump(0.1)
+            self.assertIn("1 " + folder, screen.text)
+        finally:
+            screen.close()
+            screen.close()
+        self.assertFalse(os.path.exists(folder))
 
 
 class ReaderMainTests(unittest.TestCase):

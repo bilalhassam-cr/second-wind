@@ -83,6 +83,16 @@ cat
         self.assertIn("READY  claude-work", result.stdout)
         self.assertIn("READY  claude-personal", result.stdout)
 
+    def test_signed_out_profile_suggests_the_matching_login_and_never_dumps_client_json(self):
+        (self.bin / "claude").write_text("#!/bin/sh\n"
+            "echo '{\"loggedIn\":false,\"projectsDirectory\":\"private-marker\"}'\nexit 1\n")
+        result = self.run_cli("status", "claude-personal", "--json")
+        self.assertEqual(result.returncode, 3)
+        error = json.loads(result.stdout)["accounts"][0]["error"]
+        self.assertIn("CLAUDE_CONFIG_DIR=", error)
+        self.assertIn("claude auth login", error)
+        self.assertNotIn("private-marker", result.stdout + result.stderr)
+
     def test_work_uses_personal_profile_and_clears_api_key(self) -> None:
         prompt = self.root / "prompt.txt"
         prompt.write_text("Do the bounded work.")

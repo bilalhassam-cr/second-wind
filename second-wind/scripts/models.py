@@ -386,6 +386,19 @@ def read_claude(name, profile, cfg, cwd):
     if not binary:
         raise ValueError("claude is not on PATH")
     env = clean_env("claude", profile)
+    # These probes submit real prompts. The client must confirm a subscription
+    # and this exact profile before even the first probe is allowed to run.
+    try:
+        identity = subprocess.run([binary, "auth", "status", "--json"], env=env, cwd=cwd,
+                                  text=True, capture_output=True, input="", timeout=20, check=False)
+        info = json.loads(identity.stdout)
+    except (ValueError, OSError, subprocess.SubprocessError):
+        raise ValueError("Claude identity check failed. No test prompt sent.") from None
+    pin = profile.get("expected_email") or profile.get("account")
+    if (identity.returncode or not isinstance(info, dict) or info.get("loggedIn") is not True or
+            info.get("authMethod") != "claude.ai" or not isinstance(pin, str) or "@" not in pin or
+            str(info.get("email") or "").casefold() != pin.casefold()):
+        raise ValueError("Claude could not verify the pinned subscription. No test prompt sent.")
     answers, errors = _probe_all(binary, env, cwd, list(CLAUDE_ALIASES) + [""])
     proven = set(answers.values())
     exact = [i for i in known_claude_ids(cfg) if i not in proven]

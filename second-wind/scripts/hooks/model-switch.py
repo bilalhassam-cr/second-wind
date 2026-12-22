@@ -31,6 +31,8 @@ def spawn_refresh(*args):
 
 
 def main():
+    if os.environ.get("SECOND_WIND_CHILD") == "1":
+        return 0
     try:
         sys.stdin.read()
     except Exception:

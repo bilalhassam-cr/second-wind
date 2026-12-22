@@ -202,6 +202,8 @@ def secondary_note(cfg, five_threshold, now):
 
 
 def main():
+    if os.environ.get("SECOND_WIND_CHILD") == "1":
+        return 0
     cfg = swlib.load_config()
     if not cfg:
         return 0

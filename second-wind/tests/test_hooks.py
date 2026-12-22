@@ -199,6 +199,16 @@ class Base(unittest.TestCase):
 
 
 class SessionStart(Base):
+    def test_second_wind_child_never_recurses_into_hooks(self):
+        self.write_config()
+        for hook in ("session-start", "stop-failure", "notification", "prompt-guard", "model-route", "model-switch"):
+            result = self.run_hook(hook + ".py", {"source": "startup", "error": "rate_limit",
+                                                   "notification_type": "quota_auto_resume_fired"},
+                                   env={"SECOND_WIND_CHILD": "1"})
+            self.assertEqual(result, "")
+        self.assert_absent("refresh-args.txt")
+        self.assert_absent("handover-pending")
+
     def test_fresh_readings_brief_and_instruction(self):
         self.fresh_house()
         text = self.context(self.run_hook("session-start.py", {

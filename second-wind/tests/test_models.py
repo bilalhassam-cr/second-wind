@@ -134,12 +134,25 @@ class ParserTests(Base):
             readers["claude"].assert_not_called()
 
     def test_explicit_claude_probe_does_not_guess_future_versions(self):
+        response = mock.Mock(returncode=0, stdout=json.dumps(dict(loggedIn=True, authMethod="claude.ai",
+                                                                 email="user@example.com")))
         with mock.patch.object(models.shutil, "which", return_value="claude"), \
+                mock.patch.object(models.subprocess, "run", return_value=response), \
                 mock.patch.object(models, "claude_probe", return_value="claude-fable-5-1") as probe:
             result = models.refresh(self.cfg, only=["primary"], probe_claude=True)
         self.assertEqual(result["primary"]["default"], "claude-fable-5-1")
         self.assertEqual(probe.call_count, len(models.CLAUDE_ALIASES) + 1)
         self.assertNotIn("claude-fable-5-2", [c.args[-1] for c in probe.call_args_list])
+
+    def test_even_explicit_probes_require_a_matching_subscription(self):
+        response = mock.Mock(returncode=0, stdout=json.dumps(dict(loggedIn=True, authMethod="claude.ai",
+                                                                 email="different@example.com")))
+        with mock.patch.object(models.shutil, "which", return_value="claude"), \
+                mock.patch.object(models.subprocess, "run", return_value=response), \
+                mock.patch.object(models, "claude_probe") as probe:
+            result = models.refresh(self.cfg, only=["primary"], probe_claude=True)
+        self.assertIn("No test prompt sent", result["primary"]["error"])
+        probe.assert_not_called()
 
 
 class FindingTests(Base):

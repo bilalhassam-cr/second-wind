@@ -46,6 +46,8 @@ def target_of(payload):
 
 
 def main():
+    if os.environ.get("SECOND_WIND_CHILD") == "1":
+        return 0
     try:
         raw = sys.stdin.read()
     except Exception:

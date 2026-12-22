@@ -262,7 +262,10 @@ def read_screen(config_dir, cwd, budget):
     # Setting CLAUDE_CONFIG_DIR for the default profile breaks its Keychain
     # lookup, so the default profile is read with the variable unset.
     screen = ptyreader.Screen(
-        ["claude", "--model", "haiku"], cwd=cwd,
+        # A reader must not start another refresh via SessionStart or start
+        # the profile's MCP servers simply to read the usage panel.
+        ["claude", "--model", "haiku", "--settings", '{"disableAllHooks":true}',
+         "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}'], cwd=cwd,
         env_set={} if default_dir else {"CLAUDE_CONFIG_DIR": resolved},
         env_drop=ENV_DROP + (("CLAUDE_CONFIG_DIR",) if default_dir else ()))
     ends = time.time() + budget
