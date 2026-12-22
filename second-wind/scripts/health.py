@@ -279,6 +279,38 @@ def model_findings(cfg, now):
     return models.findings(cfg, now, fix=FIX, note=NOTE)
 
 
+def bridge_findings(cfg, now):
+    """Cached heartbeat only. Never echo arbitrary error text from a provider."""
+    folder = os.path.join(swlib.sw_home(), "bridge")
+    if not os.path.isfile(os.path.join(folder, "config.json")):
+        return []
+    try:
+        with open(os.path.join(folder, "heartbeat.json")) as f:
+            beat = json.load(f)
+        with open(os.path.join(folder, "config.json")) as f:
+            policy = json.load(f)
+        state = beat.get("state")
+        age = now - float(beat["at"])
+        limit = float(policy.get("timeout", 1800) if state == "running" else policy.get("interval", 10))
+    except FileNotFoundError:
+        return []
+    except (ValueError, AttributeError, TypeError, KeyError):
+        return [{"level": FIX, "code": "bridge-state", "who": "Grok Bot bridge",
+                 "what": "The bridge status is unreadable.", "fix": "Inspect bridge status before starting new work."}]
+    if state == "error":
+        if "404" in str(beat.get("error", "")):
+            return [{"level": FIX, "code": "bridge-route", "who": "Grok Bot bridge",
+                     "what": "The conversation route returned HTTP 404 even if sign-in works.",
+                     "fix": "Check grokbot doctor. Use grokbot draft for a manual handoff. Do not resend pending jobs."}]
+        return [{"level": FIX, "code": "bridge-error", "who": "Grok Bot bridge",
+                 "what": "The last poll failed.", "fix": "Check bridge status and its delivery queue before retrying."}]
+    if state in ("polling", "running") and age > max(300, limit + 120):
+        return [{"level": NOTE, "code": "bridge-stale", "who": "Grok Bot bridge",
+                 "what": "No recent heartbeat from the worker.",
+                 "fix": "Inspect bridge status and any pending replies before restarting it."}]
+    return []
+
+
 def _sentence(text):
     text = text.strip()
     return (text[:1].upper() + text[1:] + ("" if text.endswith(".") else ".")) if text else ""
@@ -347,7 +379,7 @@ def findings(cfg=None, now=None, deep=True):
             out.extend(role_findings(role, cfg, now))
         except Exception:
             continue
-    for part in (antigravity_findings, model_findings):
+    for part in (antigravity_findings, bridge_findings, model_findings):
         try:
             out.extend(part(cfg, now))
         except Exception:

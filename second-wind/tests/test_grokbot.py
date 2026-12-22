@@ -115,7 +115,7 @@ class GrokBotTests(unittest.TestCase):
                     pass
 
         self.server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread = threading.Thread(target=self.server.serve_forever, args=(0.025,), daemon=True)
         self.thread.start()
         self.addCleanup(self.stop_server)
         self.env = dict(os.environ, SW_HOME=str(self.home), HOME=str(self.root), TEST_BOT_KEY='synthetic-secret-marker',
@@ -210,11 +210,86 @@ class GrokBotTests(unittest.TestCase):
         self.assertIn('empty bot', result.stderr)
         self.assertEqual(self.messages, [])
 
+    def test_two_harnesses_cannot_send_or_clear_the_same_bot_concurrently(self):
+        self.delay_send = 0.6
+        first = subprocess.Popen([sys.executable, str(RUNNER), 'run', 'team', '--review',
+                                  '--workspace', str(self.root), '--prompt-file', str(self.prompt)],
+                                 env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            deadline = time.monotonic() + 3
+            while not any(path.endswith('/messages') for _, path, *_ in self.calls) and time.monotonic() < deadline:
+                time.sleep(.01)
+            self.assertIn('already in use', self.run_bot('--review').stderr)
+            self.assertIn('already in use', self.cli('grokbot', 'drop').stderr)
+        finally:
+            out, err = first.communicate(timeout=5)
+        self.assertEqual(first.returncode, 0, err)
+        self.assertEqual(len(self.messages), 1)
+
+    def test_idle_before_start_remains_pending_and_can_be_closed_locally(self):
+        self.pending = True
+        self.assertEqual(self.run_bot('--review').returncode, 124)
+        result = self.cli('grokbot', 'check', '--wait', '1')
+        self.assertEqual(result.returncode, 124, result.stderr)
+        self.assertIn('no reply or active turn', result.stderr)
+        self.assertEqual(self.run_bot('--review').returncode, 2)
+        calls = len(self.calls)
+        self.assertEqual(self.cli('grokbot', 'drop').returncode, 0)
+        self.assertEqual(len(self.calls), calls)
+        self.assertFalse(json.loads(next(self.home.glob('grokbot-*.json')).read_text())['open'])
+        self.assertEqual(len(self.messages), 1)
+
+    def test_regressing_reply_sequence_keeps_the_cursor(self):
+        self.assertEqual(self.run_bot('--review').returncode, 0)
+        state = next(self.home.glob('grokbot-*.json'))
+        before = json.loads(state.read_text())
+        self.assertEqual(list(before['session']), ['id'])
+        self.entries.clear()
+        result = self.cli('grokbot', 'check', '--wait', '1')
+        self.assertEqual(result.returncode, 124)
+        self.assertIn('backwards', result.stderr)
+        self.assertEqual(json.loads(state.read_text())['cursor'], before['cursor'])
+
     def test_withdrawn_route(self):
         self.route_failure = 404
         result = self.run_bot()
         self.assertEqual(result.returncode, 2)
-        self.assertIn('Cursor may have withdrawn', result.stderr)
+        self.assertIn('route returned 404', result.stderr)
+        self.assertIn('grokbot draft', result.stderr)
+
+    def test_saved_bot_status_probes_only_the_existing_page_and_reports_a_missing_route(self):
+        self.assertEqual(self.run_bot('--review').returncode, 0)
+        state = next(self.home.glob('grokbot-*.json'))
+        before = state.read_bytes()
+        self.calls.clear()
+        self.route_failure = 404
+        self.assertEqual(self.cli('status', 'team').returncode, 3)
+        self.assertIn('404', self.cli('grokbot', 'doctor').stderr)
+        self.assertEqual([method for method, *_ in self.calls], ['GET'] * 4)
+        self.assertEqual(state.read_bytes(), before)
+
+    def test_draft_is_a_local_review_link_only_and_needs_no_key(self):
+        from urllib.parse import urlsplit, parse_qs
+        self.env.pop('TEST_BOT_KEY')
+        self.prompt.write_text('a+? # café\nsecond line &id=wrong')
+        result = self.cli('grokbot', 'draft', '--bot-id', 'my-bot', '--prompt-file', str(self.prompt))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        url = urlsplit(result.stdout.strip())
+        self.assertEqual((url.scheme, url.netloc, url.path), ('grokbot', 'app', '/v1/prompt'))
+        params = parse_qs(url.query)
+        self.assertEqual(params['id'], ['my-bot'])
+        self.assertIn('Report only.', params['text'][0])
+        self.assertIn('café second line &id=wrong', params['text'][0])
+        self.assertIn('Draft only', result.stderr)
+        self.assertFalse((self.home / 'log').exists())
+        self.assertEqual(self.calls, [])
+
+    def test_draft_never_guesses_recipient_or_truncates_text(self):
+        for flags in ([], ['--bot', 'Assistant'], ['--primary', '--bot-id', 'x'], ['--bot-id', 'x&text=y']):
+            self.assertEqual(self.cli('grokbot', 'draft', '--prompt-file', str(self.prompt), *flags).returncode, 2)
+        self.prompt.write_text('A' * 1000)
+        self.assertEqual(self.cli('grokbot', 'draft', '--primary', '--prompt-file', str(self.prompt)).returncode, 2)
+        self.assertEqual(self.calls, [])
 
     def test_delivery_failure(self):
         self.delivery = 'rejected'

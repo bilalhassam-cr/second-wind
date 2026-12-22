@@ -151,6 +151,29 @@ else:
         self.assertEqual(len(self.invocations()), 1)
         self.assertEqual(self.rows('outbox')[0]['status'], 'sent')
 
+    def test_outage_has_bounded_backoff_and_reports_the_route(self):
+        self.assertEqual([bridge.backoff(10, n) for n in (0, 1, 2, 100)], [10, 20, 40, 900])
+        self.route_failure = 404
+        result = self.cli('bridge', 'poll')
+        self.assertNotEqual(result.returncode, 0)
+        beat = json.loads((self.home / 'bridge/heartbeat.json').read_text())
+        self.assertEqual(beat['state'], 'error')
+        self.assertEqual(beat['retry_seconds'], 20)
+        health = json.loads(self.cli('health', '--quick', '--json').stdout)
+        self.assertFalse(health['healthy'])
+        self.assertIn('bridge-route', [item['code'] for item in health['findings']])
+        self.assertEqual(self.invocations(), [])
+        self.assertEqual(self.messages, [])
+
+    def test_policy_replacement_does_not_authorise_earlier_messages(self):
+        self.request()
+        changed = self.cli('bridge', 'setup', '--replace', '--source', 'team', '--bot', 'Assistant',
+                           '--allow-account', 'worker', '--root', str(self.root))
+        self.assertEqual(changed.returncode, 0, changed.stderr)
+        self.poll()
+        self.assertEqual(self.invocations(), [])
+        self.assertEqual(self.rows('jobs'), [])
+
     def test_uncertain_send_reuses_message_id(self):
         self.request()
         self.drop_send = True

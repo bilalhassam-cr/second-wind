@@ -8,6 +8,7 @@ import contextlib
 import hashlib
 import datetime as dt
 import json
+import math
 import os
 import re
 from pathlib import Path
@@ -225,7 +226,7 @@ def claude_binary() -> str:
 def auth_status(profile: dict[str, Any]) -> dict[str, Any]:
     kind = profile.get("kind", "claude")
     if kind == "grokbot":
-        return GrokBot(profile).identity()
+        return grokbot_readiness(profile, grokbot_name(profile))
     if kind == "muse":
         return _sibling("muse").identity(profile)
     if kind != "claude":
@@ -986,6 +987,7 @@ class GrokBot:
         if not self.key:
             raise WindError("Grok Bot key is missing; set the configured environment variable or key file")
         self.base = os.environ.get("SW_GROKBOT_BASE_URL", "https://api.cursor.com").rstrip("/")
+        self._opener = None
         # Test overrides must never send a real key to an arbitrary host.
         if self.base != "https://api.cursor.com" and not re.fullmatch(r"http://127\.0\.0\.1:[0-9]+", self.base):
             raise WindError("Grok Bot base URL override must be a loopback test server")
@@ -1008,13 +1010,14 @@ class GrokBot:
             raise GrokBotNotIssued("Grok Bot deadline reached before request")
         timeout = 60 if deadline is None else min(60, max(0.001, deadline - time.monotonic()))
         request = urllib.request.Request(self.base + route, data=data, headers=headers)
-        class NoRedirect(urllib.request.HTTPRedirectHandler):
-            def redirect_request(self, request, fp, code, message, headers, url):
-                return None
         try:
             # Never forward the bearer key to a redirected host.
-            opener = urllib.request.build_opener(NoRedirect)
-            with opener.open(request, timeout=timeout) as response:
+            if self._opener is None:
+                class NoRedirect(urllib.request.HTTPRedirectHandler):
+                    def redirect_request(self, request, fp, code, message, headers, url):
+                        return None
+                self._opener = urllib.request.build_opener(NoRedirect)
+            with self._opener.open(request, timeout=timeout) as response:
                 result = json.load(response)
             if not isinstance(result, dict):
                 raise ValueError("expected an object")
@@ -1023,7 +1026,8 @@ class GrokBot:
             if route.endswith("/messages") and 400 <= exc.code < 500:
                 raise GrokBotRefused(str(exc.code)) from None
             if exc.code == 404:
-                raise WindError("Grok Bot route returned 404; Cursor may have withdrawn the routes") from None
+                raise WindError("Grok Bot route returned 404. The legacy conversation route is unavailable. "
+                                "Use grokbot draft for a manual handoff in the app.") from None
             if exc.code == 401:
                 raise WindError("Grok Bot key rejected (401 Invalid User API Key)") from None
             try:
@@ -1088,25 +1092,33 @@ class GrokBot:
             if (any(not isinstance(entry, dict) for entry in page["entries"]) or
                     not isinstance(page.get("turn") or {}, dict)):
                 raise WindError("Grok Bot malformed reply page")
-            try:
-                int(page["latestUpdatedSeq"])
-            except (ValueError, TypeError):
+            seq = str(page["latestUpdatedSeq"])
+            if not re.fullmatch(r"-1|[0-9]{1,30}", seq):
                 raise WindError("Grok Bot malformed reply sequence") from None
-            cursor = str(page["latestUpdatedSeq"])
+            if int(seq) < int(cursor):
+                raise WindError("Grok Bot reply sequence moved backwards. Kept the previous cursor.")
             entries = page.get("entries", [])
-            texts.extend(entry["text"] for entry in entries
-                         if entry.get("kind") == "send-message" and isinstance(entry.get("text"), str))
-            if checkpoint:
-                checkpoint(cursor, texts)
             turn = page.get("turn") or {}
-            busy = bool(turn.get("inFlight") or (turn.get("queued") or 0) > 0)
+            queued = turn.get("queued")
+            if queued is not None and (type(queued) is not int or queued < 0):
+                raise WindError("Grok Bot malformed queued count")
+            busy = bool(turn.get("inFlight") or queued)
             saw_busy = saw_busy or busy
             self.saw_busy = saw_busy
+            if int(seq) > int(cursor):
+                texts.extend(entry["text"] for entry in entries
+                             if entry.get("kind") == "send-message" and isinstance(entry.get("text"), str))
+                cursor = seq
+                if checkpoint:
+                    checkpoint(cursor, texts)
+            elif entries:
+                # A stale repeated page is not evidence that a turn finished.
+                raise WindError("Grok Bot returned entries without advancing the cursor")
             if not confirm and busy:
                 raise WindError("Grok Bot is busy with an earlier turn. Use read for turns started in the app, or interrupt when asked.")
             idle = not entries and not busy and turn.get("idle") is True
             idle_count = idle_count + 1 if idle else 0
-            if idle_count >= (1 if not confirm or saw_busy else 4):
+            if idle_count >= (1 if not confirm or saw_busy else 2 if texts else 4):
                 return "\n\n".join(texts), cursor, True
             time.sleep(min(interval, max(0, deadline - time.monotonic())))
         return "\n\n".join(texts), cursor, False
@@ -1123,6 +1135,78 @@ def grokbot_name(profile, requested=None):
 def grokbot_state(profile, bot):
     identity = profile["_role"] + "\n" + bot
     return home_dir() / ("grokbot-" + hashlib.sha256(identity.encode()).hexdigest() + ".json")
+
+
+def grokbot_readiness(profile, bot):
+    """A valid API key is insufficient evidence of a working chat route.
+
+    Check an existing cursor with GET only. Looking up a bot by name can
+    create one, so a fresh setup stops at the identity check.
+    """
+    client = GrokBot(profile)
+    deadline = time.monotonic() + 20
+    status = client.identity(deadline)
+    path = grokbot_state(profile, bot)
+    if not path.exists():
+        status["subscriptionType"] = "Grok Bot (identity only, chat untested)"
+        return status
+    try:
+        state = json.loads(path.read_text())
+        session, cursor = state["session"], state["cursor"]
+        if not isinstance(session, dict) or not session.get("id") or not isinstance(cursor, (int, str)):
+            raise ValueError
+    except (KeyError, TypeError, ValueError):
+        raise WindError("saved bot cursor is unreadable. Inspect its local state before sending.") from None
+    page = client.page(session, cursor, deadline)
+    if not isinstance(page.get("entries"), list) or page.get("latestUpdatedSeq") is None:
+        raise WindError("Grok Bot returned no readable conversation page")
+    status["subscriptionType"] = "Grok Bot (chat readable)"
+    if state.get("open") or state.get("unread"):
+        status["subscriptionType"] += " · pending, use grokbot check"
+    return status
+
+
+def grokbot_draft(args):
+    """Official deep link. No key, no API, no automatic Send or polling."""
+    from urllib.parse import quote, urlencode
+    if args.account or args.setup_account or args.bot:
+        raise WindError("a draft needs --primary or --bot-id from the app, not a legacy account or bot name")
+    if not args.prompt_file or bool(args.bot_id) == bool(args.primary):
+        raise WindError("draft needs --prompt-file and either --primary or --bot-id ID")
+    if args.bot_id and not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", args.bot_id):
+        raise WindError("use only the bot ID from the end of its Share link")
+    text = " ".join(Path(args.prompt_file).expanduser().read_text().splitlines()).strip()
+    if not text:
+        raise WindError("prompt file is empty")
+    text = "Report only. Do not send, post, buy, delete, contact anyone or change anything. " + text
+    if len(text.encode("utf-16-le")) // 2 > 1000:
+        raise WindError("the Grok Bot draft, including its review instruction, exceeds 1,000 characters. Shorten it.")
+    fields = {"id": args.bot_id} if args.bot_id else {}
+    fields["text"] = text
+    link = "grokbot://app/v1/prompt?" + urlencode(fields, quote_via=quote)
+    if args.open:
+        if sys.platform != "darwin":
+            raise WindError("automatic draft opening requires macOS. Omit --open to get the app link.")
+        # Keep the draft out of process arguments and shell history.
+        script = """
+ObjC.import("AppKit")
+const data = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile
+const url = $.NSURL.URLWithString($.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding))
+const workspace = $.NSWorkspace.sharedWorkspace
+const app = workspace.URLForApplicationToOpenURL(url)
+if (ObjC.unwrap($.NSBundle.bundleWithURL(app).bundleIdentifier) !== "com.anysphere.sand")
+    throw Error("unexpected handler")
+if (!workspace.openURL(url)) throw Error("could not open")
+"""
+        proc = subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e", script],
+                              input=link, text=True, capture_output=True, timeout=15)
+        if proc.returncode:
+            raise WindError("could not open the draft. Check that Grok Bot is installed and signed in.")
+    else:
+        print(link)
+    print("Draft only. The link contains the prompt. Check the bot and the text, then send in the app yourself. "
+          "Replies stay in the app.", file=sys.stderr)
+    return 0
 
 
 def save_grokbot_state(path, data):
@@ -1190,7 +1274,6 @@ def run_grokbot(args, config, profile):
             started = time.monotonic()
             deadline = started + timeout
             output, settled = "", False
-            status = client.identity(deadline)
             state_path = grokbot_state(profile, bot)
             if state_path.exists():
                 previous = json.loads(state_path.read_text())
@@ -1198,13 +1281,13 @@ def run_grokbot(args, config, profile):
                     raise WindError("unread replies from the last run; run check first")
                 if previous.get("open"):
                     raise WindError("an earlier message has not been collected; run check first")
+            status = client.identity(deadline)
             session, _ = client.session(bot, deadline)
             _, cursor, settled = client.collect(session, str(session["latestUpdatedSeq"]), deadline, confirm=False)
             if not settled:
                 raise WindError("Grok Bot did not become idle")
-            state = {"cursor": cursor, "session": json.loads(client.scrub(json.dumps(session))),
+            state = {"cursor": cursor, "session": {"id": client.scrub(session["id"])},
                      "workspace": str(workspace), "mode": mode, "unread": []}
-            save_grokbot_state(state_path, state)
             settled = False
             if time.monotonic() >= deadline:
                 raise GrokBotNotIssued("Grok Bot deadline reached before request")
@@ -1218,7 +1301,8 @@ def run_grokbot(args, config, profile):
                 raise WindError("Grok Bot message was not accepted: " + str(result.get("delivery")))
             phase = "after"
             def checkpoint(cursor, texts):
-                state.update(cursor=cursor, unread=[client.scrub(text) for text in texts])
+                state.update(cursor=cursor, unread=[client.scrub(text) for text in texts],
+                             started=bool(client.saw_busy or texts))
                 save_grokbot_state(state_path, state)
             output, cursor, settled = client.collect(session, cursor, deadline, checkpoint=checkpoint)
         except GrokBotNotIssued as exc:
@@ -1243,6 +1327,7 @@ def run_grokbot(args, config, profile):
                 finish_grokbot(client, config, profile, status, path, workspace, mode, prompt,
                                output, code, started, diagnostics, bot, delivery=delivery)
                 if state:
+                    state["started"] = bool(state.get("started") or getattr(client, "saw_busy", False))
                     if not was_interrupted:
                         state["unread"] = []
                     # In a run, exit 2 and an interrupt before sending both mean
@@ -1292,6 +1377,7 @@ def check_grokbot(args):
     def interrupted(signum, frame):
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, interrupted)
+    locks = contextlib.ExitStack()
     try:
         try:
             config = load_config()
@@ -1306,8 +1392,9 @@ def check_grokbot(args):
                 raise WindError("account is not a Grok Bot destination")
             bot = grokbot_name(profile, args.bot)
             state_path = grokbot_state(profile, bot)
-            if args.wait < 0:
-                raise WindError("wait must not be negative")
+            if not math.isfinite(args.wait) or args.wait <= 0:
+                raise WindError("wait must be a positive number of seconds")
+            locks.enter_context(conversation_lock(state_path.name, "Grok Bot"))
             if not state_path.exists():
                 raise WindError("no saved cursor for this bot; use read for recent conversation")
             state = json.loads(state_path.read_text())
@@ -1315,10 +1402,17 @@ def check_grokbot(args):
             status = client.identity(started + args.wait)
             unread = list(state.get("unread", []))
             def checkpoint(cursor, texts):
-                state.update(cursor=cursor, unread=unread + [client.scrub(text) for text in texts])
+                state.update(cursor=cursor, unread=unread + [client.scrub(text) for text in texts],
+                             started=bool(state.get("started") or client.saw_busy or texts))
                 save_grokbot_state(state_path, state)
             _, _, settled = client.collect(state["session"], state["cursor"], started + args.wait, checkpoint=checkpoint)
-            phase = "settled" if settled else "waiting"
+            state["started"] = bool(state.get("started") or client.saw_busy or state.get("unread"))
+            # An idle snapshot can arrive before a newly sent turn starts.
+            # Never clear an uncertain send just because the bot still says idle.
+            if settled and state.get("open") and not state["started"]:
+                phase = "unconfirmed"
+            else:
+                phase = "settled" if settled else "waiting"
         except KeyboardInterrupt:
             phase, diagnostics = ("interrupted" if state is not None else "interrupted-usage"), "Interrupted.\n"
         except Exception as exc:
@@ -1328,6 +1422,7 @@ def check_grokbot(args):
         texts = "\n\n".join(state.get("unread", [])) if state else ""
         outcomes = {
             "usage": (2, ""),
+            "unconfirmed": (124, "no reply or active turn observed yet. Check again later. Never resend.\n"),
             "settled": (0, "" if texts else "no new replies; the bot is idle\n"),
             "waiting": (124, "more may follow; check again; never resend\n" if texts else
                         "still working, nothing new yet; check again later; never resend\n"),
@@ -1363,11 +1458,14 @@ def check_grokbot(args):
         print(delivery, end="", file=sys.stderr if code else sys.stdout)
         return code
     finally:
+        locks.close()
         signal.signal(signal.SIGTERM, previous_term)
         signal.signal(signal.SIGINT, previous_int)
 
 
 def command_grokbot(args):
+    if args.action == "draft":
+        return grokbot_draft(args)
     if args.action == "setup":
         args.account = args.setup_account or args.account
         if not (args.key_env or args.key_file) or not args.bots:
@@ -1409,6 +1507,21 @@ def command_grokbot(args):
         print("\n".join(profile["bots"]))
         return 0
     bot = grokbot_name(profile, args.bot)
+    if args.action == "doctor":
+        status = grokbot_readiness(profile, bot)
+        print(status["subscriptionType"] + ". No message sent.")
+        return 0
+    if args.action == "drop":
+        path = grokbot_state(profile, bot)
+        with conversation_lock(path.name, "Grok Bot"):
+            if path.exists():
+                data = json.loads(path.read_text())
+                if data.get("unread"):
+                    raise WindError("collect unread replies with check before closing the local job")
+                data["open"] = False
+                save_grokbot_state(path, data)
+        print("Closed the local job only. No message or interrupt was sent. Check the app before a new task.")
+        return 0
     client = GrokBot(profile)
     status = client.identity()
     session, warning = client.session(bot)
@@ -1491,7 +1604,11 @@ def parser() -> argparse.ArgumentParser:
     update.set_defaults(handler=command_update)
     grokbot = commands.add_parser("grokbot", help="talk to a configured persistent bot")
     grokbot.add_argument("account", nargs="?")
-    grokbot.add_argument("action", choices=("bots", "read", "check", "interrupt", "setup"))
+    grokbot.add_argument("action", choices=("doctor", "draft", "bots", "read", "check", "drop", "interrupt", "setup"))
+    grokbot.add_argument("--prompt-file", help="draft only, up to 1,000 characters including review instructions")
+    grokbot.add_argument("--bot-id", help="draft only, the ID at the end of the app's Share link")
+    grokbot.add_argument("--primary", action="store_true", help="draft only, select the app's primary bot")
+    grokbot.add_argument("--open", action="store_true", help="open the draft on macOS without sending")
     grokbot.add_argument("--bot")
     grokbot.add_argument("--last", type=int, default=10)
     grokbot.add_argument("--wait", type=float, default=30)

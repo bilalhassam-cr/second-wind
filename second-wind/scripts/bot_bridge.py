@@ -165,13 +165,19 @@ def ingest(db, cfg, client, bot):
     if saved is None:
         session, _ = client.session(bot)
         with db:
-            db.execute('INSERT INTO cursors VALUES (?,?,?)', (bot, client.scrub(json.dumps(session)), str(session['latestUpdatedSeq'])))
+            db.execute('INSERT INTO cursors VALUES (?,?,?)',
+                       (bot, json.dumps({'id': client.scrub(session['id'])}), str(session['latestUpdatedSeq'])))
         return 0  # Never replay historical instructions on first setup.
     session = json.loads(saved['session'])
     page = client.page(session, saved['cursor'])
     entries, cursor = page.get('entries'), page.get('latestUpdatedSeq')
-    if not isinstance(entries, list) or cursor is None or int(cursor) < int(saved['cursor']):
+    if (not isinstance(entries, list) or not re.fullmatch(r'-1|[0-9]{1,30}', str(cursor))
+            or int(cursor) < int(saved['cursor'])):
         raise sw.WindError('malformed or regressing bridge cursor')
+    if int(cursor) == int(saved['cursor']):
+        if entries:
+            raise sw.WindError('bridge page did not advance its cursor')
+        return 0
     count = 0
     with db:
         for entry in entries:
@@ -296,7 +302,9 @@ def execute(db, cfg, job, client):
         for path in folder.iterdir():
             path.chmod(0o600)
         info = json.loads(metadata.read_text()) if metadata.exists() else {}
-        native_id = info.get('session_id') or row['native_id']
+        native_id = info.get('session_id')
+        if row['native_id'] and native_id and native_id != row['native_id']:
+            raise sw.WindError('the worker returned a different native session. Inspect the local record.')
         ok = child.returncode == 0 and bool(native_id) and bool(stdout.strip())
         result = {'status': 'completed' if ok else 'failed', 'session': req['session'],
                   'account': row['account'], 'native_session_id': native_id, 'exit_code': child.returncode,
@@ -304,10 +312,14 @@ def execute(db, cfg, job, client):
                   'local_record': str(folder)}
         if not ok:
             result['error'] = stderr[-2000:] or 'worker returned no usable native session or reply'
+        # Commit session readiness, job completion and the reply in the
+        # same transaction, so a crash cannot leave a ready but failed job.
         with db:
             db.execute('UPDATE conversations SET native_id=?,status=? WHERE bot=? AND name=?',
-                       (native_id, 'ready' if ok else 'failed', bot, req['session']))
-        finish(db, job, result)
+                       (native_id or row['native_id'], 'ready' if ok else 'failed', bot, req['session']))
+            db.execute('UPDATE jobs SET status=?,result=? WHERE bot=? AND id=?',
+                       (result['status'], json.dumps(result), bot, job['id']))
+            enqueue_result(db, bot, job['id'], result)
     except (sw.WindError, OSError, ValueError, subprocess.SubprocessError) as exc:
         with db:
             db.execute("UPDATE conversations SET status='failed' WHERE bot=? AND name=? AND status IN ('running','starting')",
@@ -347,7 +359,6 @@ def recover(db):
 def tick(db, cfg, client):
     for bot in cfg['bots']:
         ingest(db, cfg, client, bot)
-    deliver(db, client, cfg)
     # Control requests first; work is serial across all bridge destinations.
     jobs = db.execute("SELECT * FROM jobs WHERE status='queued' ORDER BY created").fetchall()
     controls = [j for j in jobs if json.loads(j['request'])['action'] not in ('start', 'send')]
@@ -357,6 +368,13 @@ def tick(db, cfg, client):
         if current['status'] == 'queued':
             execute(db, cfg, job, client)
     deliver(db, client, cfg)
+
+
+def backoff(interval, failures):
+    """Bound repeated errors without busy-polling a withdrawn endpoint."""
+    if not failures:
+        return interval
+    return max(interval, min(900, interval * 2 ** min(failures, 10)))
 
 
 def instructions(cfg):
@@ -409,6 +427,7 @@ def setup(args):
                timeout=args.timeout, interval=args.interval, reply_chars=24000)
     with lock():
         db = database()
+        previous = None
         if path.exists():
             previous = settings()
             if previous['source_account'] != cfg['source_account']:
@@ -416,9 +435,19 @@ def setup(args):
             shutil.copy2(path, directory() / ('config-backup-' + uuid.uuid4().hex + '.json'))
         client = sw.GrokBot(profile)
         client.identity()
-        for bot in bots:
-            # Seed cursors before advertising the protocol.
-            ingest(db, cfg, client, bot)
+        # Updating permissions must not ingest historical commands, especially
+        # those that arrived while a bot was disabled. Verify all cursors
+        # before replacing any, keeping the old policy on lookup failure.
+        sessions = {bot: client.session(bot)[0] for bot in bots}
+        with db:
+            for bot, session in sessions.items():
+                old = db.execute('SELECT session FROM cursors WHERE bot=?', (bot,)).fetchone()
+                if old and json.loads(old['session'])['id'] != session['id']:
+                    raise sw.WindError('the bot session changed. Refusing to redirect saved conversations.')
+                db.execute('INSERT OR REPLACE INTO cursors VALUES (?,?,?)',
+                           (bot, json.dumps({'id': client.scrub(session['id'])}), str(session['latestUpdatedSeq'])))
+            if previous:
+                db.execute("UPDATE jobs SET status='cancelled' WHERE status='queued'")
         write_json(path, cfg)
         db.close()
     print(json.dumps(cfg, indent=2))
@@ -529,24 +558,34 @@ def command(args):
             stopped = True
             raise KeyboardInterrupt
         previous = signal.signal(signal.SIGTERM, stop)
+        failures = 0
+        last_error = None
         try:
             while True:
-                write_json(directory() / 'heartbeat.json', {'pid': os.getpid(), 'state': 'polling', 'at': time.time()})
                 try:
                     tick(db, cfg, client)
+                    failures, last_error = 0, None
+                    write_json(directory() / 'heartbeat.json', {'pid': os.getpid(), 'state': 'polling', 'at': time.time()})
                 except (sw.WindError, OSError, ValueError) as exc:
-                    write_json(directory() / 'heartbeat.json', {'pid': os.getpid(), 'state': 'error', 'at': time.time(), 'error': client.scrub(str(exc))})
-                    print(client.scrub(str(exc)), file=sys.stderr, flush=True)
+                    failures += 1
+                    error = client.scrub(str(exc))
+                    write_json(directory() / 'heartbeat.json', {'pid': os.getpid(), 'state': 'error',
+                               'at': time.time(), 'error': error, 'failures': failures,
+                               'retry_seconds': backoff(cfg['interval'], failures)})
+                    if error != last_error:
+                        print(error, file=sys.stderr, flush=True)
+                    last_error = error
                     if args.action == 'poll':
                         raise
                 if args.action == 'poll' or stopped:
                     break
-                time.sleep(cfg['interval'])
+                time.sleep(backoff(cfg['interval'], failures))
         except KeyboardInterrupt:
             recover(db)
         finally:
             signal.signal(signal.SIGTERM, previous)
-            write_json(directory() / 'heartbeat.json', {'pid': os.getpid(), 'state': 'stopped', 'at': time.time()})
+            if not last_error or stopped:
+                write_json(directory() / 'heartbeat.json', {'pid': os.getpid(), 'state': 'stopped', 'at': time.time()})
             db.close()
     return 0
 
