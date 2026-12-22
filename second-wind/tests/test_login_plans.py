@@ -224,8 +224,12 @@ class LoginTests(Base):
         return str(bin_dir)
 
     def run_login(self, *args, extra_env=None):
-        env = dict(os.environ, SW_HOME=str(self.home), SW_LOGIN_NO_REFRESH="1")
+        import shlex
+        env = dict(os.environ, SW_HOME=str(self.home))
         env.update(extra_env or {})
+        hook = env.pop("SW_LOGIN_TEST_REFRESH", "")
+        reader = ("exec %s -c %s" % (shlex.quote(sys.executable), shlex.quote(hook))) if hook else "exit 0"
+        env["PATH"] = self.fake_client("sh", reader) + os.pathsep + env["PATH"]
         return subprocess.run([sys.executable, str(SCRIPTS / "login.py"), *args],
                               capture_output=True, text=True, env=env, timeout=60)
 
@@ -282,6 +286,20 @@ class LoginTests(Base):
         self.assertEqual(self.on_disk()["cursor"]["account"], "someone-else@example.com")
         self.assertIn("someone-else@example.com", done.stdout)
         self.assertNotIn("setup.py", done.stdout)
+
+    def test_an_old_good_reading_cannot_prove_a_new_sign_in(self):
+        self.reading("cursor", account="user@example.com")
+        self.fake_client("cursor-agent", "exit 0")
+        done = self.run_login("cursor")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("No new usage reading", done.stdout)
+
+    def test_cannot_accept_a_previous_identity_after_a_reader_failure(self):
+        self.reading("cursor", account="other@example.com")
+        Path(swlib.status_path("cursor")).write_text("LOGIN EXPIRED\n")
+        done = self.run_login("cursor", "--keep")
+        self.assertEqual(done.returncode, 1)
+        self.assertEqual(self.on_disk()["cursor"]["account"], "user@example.com")
 
     def test_a_sign_in_nobody_finished_offers_to_try_again(self):
         bin_dir = self.fake_client("cursor-agent", "exec sleep 30")

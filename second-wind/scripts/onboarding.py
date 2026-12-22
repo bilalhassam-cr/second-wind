@@ -161,6 +161,50 @@ def upgrade_config(args):
     return 0
 
 
+def login_account(args):
+    """Re-open one client's own sign-in, then re-check its identity."""
+    import health
+    import login
+    profile = sw.account(sw.load_config(), args.account)
+    name = profile["_role"]
+    kind = profile.get("kind", "claude")
+    if args.wait < 1:
+        raise sw.WindError("--wait must be positive")
+    if kind not in CLIENTS or (kind == "cursor" and profile.get("auth") == "api_key"):
+        raise sw.WindError("This account does not use a CLI sign-in. Check its app or key.")
+    raw = swlib.load_config()
+    if name in swlib.enabled_roles(raw):
+        return login.main([name, "--wait", str(args.wait)] + (["--print"] if args.print_only else []))
+    print(f"Sign in to {name} with {CLIENTS[kind]}.")
+    if profile.get("expected_email"):
+        print("Use the account " + profile["expected_email"] + " in your browser.")
+    print("Approve the sign-in in your browser. Second Wind will check this profile and keep its existing settings.")
+    if args.print_only:
+        return 0
+    env = sw.clean_env(profile)
+    client = sw.client_binary(profile)
+    if kind == "antigravity":
+        if "login-status" not in swlib.agy_features(client, env, check_login=True):
+            raise sw.WindError("Update Antigravity for verified CLI sign-in. No sign-in started.")
+        argv = [client, "login"]
+    else:
+        argv = [client, *health.LOGIN_ARGV[kind][1:]]
+    with sw.conversation_lock("login-" + name, "Sign-in"):
+        outcome = login.run_client({"argv": argv, "env": env}, args.wait)
+        if outcome != "done":
+            print("Sign-in did not finish (%s)." % outcome, file=sys.stderr)
+            return 1
+        status = sw.auth_status(profile)
+        if kind == "claude" or status.get("identity_verified"):
+            print("Sign-in verified for " + name + ".")
+        else:
+            print("Signed in. This account has no verified identity pin.")
+        error = refresh_counters(name, profile, raw)
+        if error:
+            print("Usage still unavailable. " + error, file=sys.stderr)
+    return 0
+
+
 def add_commands(commands, release):
     page = commands.add_parser("start", help="see local accounts, cached limits and next steps offline")
     page.add_argument("--json", action="store_true")
@@ -178,6 +222,11 @@ def add_commands(commands, release):
     create.add_argument("--binary", help="path to the Antigravity CLI")
     create.add_argument("--dry-run", action="store_true")
     create.set_defaults(handler=init)
+    login = commands.add_parser("login", help="open one configured CLI sign-in and check it afterwards")
+    login.add_argument("account")
+    login.add_argument("--print", action="store_true", dest="print_only", help="show the steps without signing in")
+    login.add_argument("--wait", type=int, default=300, metavar="SECONDS", help="time to approve in the browser")
+    login.set_defaults(handler=login_account)
     limits = commands.add_parser("usage", help="show available limits and refresh a selected account")
     limits.add_argument("account", nargs="?")
     limits.add_argument("--named", action="store_true",
@@ -280,7 +329,8 @@ def refresh_counters(name, profile, raw):
             swlib.write_json_atomic(swlib.usage_path(key), dict(data, role=name, worker=kind, cached_at=int(time.time())))
             swlib.write_text_atomic(swlib.status_path(key), "OK\n")
         except (codex_client.Unavailable, codex_client.SignedOut, sw.WindError) as exc:
-            swlib.write_text_atomic(swlib.status_path(key), "FAILED: %s\n" % exc)
+            kind = "LOGIN EXPIRED" if isinstance(exc, codex_client.SignedOut) else "FAILED"
+            swlib.write_text_atomic(swlib.status_path(key), "%s: %s\n" % (kind, exc))
             return str(exc)
         return None
 

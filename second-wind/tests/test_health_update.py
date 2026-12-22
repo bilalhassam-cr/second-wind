@@ -115,7 +115,7 @@ class HealthTests(unittest.TestCase):
         self.assertEqual(health.login_command("primary", self.cfg)["by_hand"],
                          "CLAUDE_CONFIG_DIR=~/.claude-usage claude auth login")
 
-    def test_an_antigravity_sign_in_command_keeps_its_case(self):
+    def test_an_antigravity_sign_in_uses_the_configured_profile_not_the_error_text(self):
         self.cfg["accounts"] = {"agy2": {"kind": "antigravity", "label": "Gemini two",
                                          "home": "~/.second-wind/antigravity/two"}}
         Path(swlib.antigravity_usage_path("agy2")).write_text(json.dumps({
@@ -123,8 +123,9 @@ class HealthTests(unittest.TestCase):
             "HOME=/x/two SSH_CONNECTION='127.0.0.1 0 127.0.0.1 0' agy (unattended runs never open a browser)"}))
         item = self.by_who("Gemini two")[0]
         self.assertEqual(item["level"], "fix")
-        self.assertIn("HOME=/x/two SSH_CONNECTION='127.0.0.1 0 127.0.0.1 0' agy", item["fix"])
-        self.assertTrue(item["fix"].startswith("Sign in once"))
+        self.assertNotIn("HOME=", item["fix"])
+        self.assertIn("login agy2", item["buttons"][0]["command"])
+        self.assertIn("Sign in", item["fix"])
 
     def test_no_fix_asks_the_user_to_define_a_variable(self):
         self.status("codex", "PARSER MISMATCH: labels moved")

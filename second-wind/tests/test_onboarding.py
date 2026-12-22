@@ -148,6 +148,46 @@ class Start(unittest.TestCase):
         self.assertEqual(next(self.state.glob("config.backup-*")).read_bytes(), before)
         self.assertEqual(set(json.loads(self.config.read_text())["accounts"]), {"team", "claude"})
 
+    def test_named_login_verifies_the_right_profile_and_does_not_repin(self):
+        folder = self.home / "separate profile"
+        folder.mkdir()
+        self.run_cli("init", "codex", "--name", "editor", "--profile-dir", str(folder))
+        before = self.config.read_bytes()
+        marker = self.home / "requests"
+        calls = marker.read_text()
+        self.assertIn("demo@example.com", self.run_cli("login", "editor", "--print"))
+        self.assertEqual(marker.read_text(), calls)
+        self.env["FAKE"] = "signed-out"
+        self.run_cli("usage", "editor", "--refresh", code=1)
+        report = json.loads(self.run_cli("health", "--quick", "--json", code=1))
+        fix = next(row for row in report["findings"] if row["code"] == "login")
+        self.assertIn("login editor", fix["buttons"][0]["command"])
+        client = self.bin / "codex"
+        source = client.read_text().replace('if sys.argv[1:] == ["login", "status"]:', """
+if sys.argv[1:] == ["login"]:
+    assert os.environ["CODEX_HOME"] == str((Path.home() / "separate profile").resolve())
+    assert "GROK_BOT_API_KEY" not in os.environ
+    (Path.home() / "approved").touch()
+    sys.exit(0)
+if sys.argv[1:] == ["login", "status"]:""")
+        client.write_text(source)
+        self.env.pop("FAKE")
+        self.assertIn("verified", self.run_cli("login", "editor"))
+        self.assertTrue((self.home / "approved").exists())
+        self.assertTrue(json.loads(self.run_cli("health", "--quick", "--json"))["healthy"])
+        client.write_text(source.replace("demo@example.com", "other@example.com"))
+        self.run_cli("login", "editor", code=2)
+        self.assertEqual(before, self.config.read_bytes())
+
+    def test_named_cache_warnings_cover_a_different_login_and_exhausted_allowance(self):
+        self.run_cli("init", "codex")
+        path = self.state / "usage-named-codex.json"
+        data = dict(cached_at=time.time(), five_hour_pct=100, account="other@example.com")
+        path.write_text(json.dumps(data))
+        self.assertIn("sign-in-changed", self.run_cli("health", "--quick", "--json", code=1))
+        path.write_text(json.dumps(dict(data, account="demo@example.com")))
+        self.assertIn('"spent"', self.run_cli("health", "--quick", "--json"))
+
     def test_preview_never_exposes_message_content_or_accesses_a_bot(self):
         self.save({"version": 4, "defaults": {"mode": "work"},
                    "accounts": {"bot": {"kind": "grokbot", "label": "Remote",

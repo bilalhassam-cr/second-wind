@@ -250,6 +250,48 @@ def role_findings(role, cfg, now):
     return out
 
 
+def named_login(name, label):
+    return {"level": FIX, "code": "login", "who": label, "account": name,
+            "what": "Signed out.",
+            "fix": "Choose Sign in and approve the account in your browser.",
+            "buttons": [{"label": "Sign in",
+                         "command": "%s login %s" % (script("second_wind.py"), name)}]}
+
+
+def named_findings(cfg, now):
+    """Named readers have separate caches. A missing manual read is normal."""
+    out = []
+    for name in swlib.named_readers(cfg):
+        key, kind, label, readable = swlib.panel_profile(name, cfg)
+        if not readable:
+            continue
+        message = swlib.status(key)
+        state = swlib.status_kind(message=message)
+        usage = swlib.load_usage(key)
+        recent = swlib.freshness(key, now=now, cfg=cfg) in ("fresh", "stale")
+        if state in ("login", "nologin") or (state == "failed" and classify_failure(message)[1] == "login"):
+            out.append(named_login(name, label))
+        elif ((recent and swlib.named_mismatch(name, cfg, usage)) or
+              "identity mismatch" in message.lower()):
+            out.append({"level": FIX, "code": "sign-in-changed", "who": label, "account": name,
+                        "what": "The signed-in account differs from the saved identity.",
+                        "fix": "Check this profile before sending work. Restore its original sign-in.",
+                        "buttons": [{"label": "Sign in again",
+                                     "command": "%s login %s" % (script("second_wind.py"), name)}]})
+        elif state not in ("none", "ok"):
+            level, code, _ = classify_failure(message)
+            out.append({"level": FIX if state in ("trust", "parser") else level, "who": label,
+                        "code": state if state != "failed" else code, "account": name,
+                        "what": "The last usage check failed (%s)." % (state if state != "failed" else code),
+                        "fix": "Verify the sign-in with status %s, then use usage %s --refresh." % (name, name)})
+        elif recent and swlib.spent(key, usage, now=now, cfg=cfg):
+            note = swlib.spent_reset_note(kind, usage)
+            out.append({"level": NOTE, "code": "spent", "who": label, "account": name,
+                        "what": "Out of allowance%s." % (", %s" % note if note else ""),
+                        "fix": "Choose another account or wait for the allowance to reset."})
+    return out
+
+
 def antigravity_findings(cfg, now):
     out = []
     accounts = cfg.get("accounts") or {}
@@ -259,15 +301,12 @@ def antigravity_findings(cfg, now):
         error = usage.get("error")
         if not error:
             continue
-        signed_out = "not signed in" in str(error).lower()
-        out.append({"level": FIX if signed_out else NOTE,
-                    "code": "login" if signed_out else "failed", "who": label,
-                    "what": "Signed out." if signed_out else "Usage could not be read: %s"
-                            % swlib.scrub(str(error))[:200],
-                    # The reader's own sentence carries the command, with a
-                    # HOME for a second account: its case is left alone.
-                    "fix": (_sentence(swlib.scrub(str(error)).split("; ", 1)[-1])
-                            if signed_out else "It is retried every hour.")})
+        if "not signed in" in str(error).lower():
+            out.append(named_login(name, label))
+        else:
+            out.append({"level": NOTE, "code": "failed", "who": label, "account": name,
+                        "what": "Usage could not be read. " + swlib.scrub(str(error))[:200],
+                        "fix": "Try usage %s --refresh after checking the connection." % name})
     return out
 
 
@@ -309,11 +348,6 @@ def bridge_findings(cfg, now):
                  "what": "No recent heartbeat from the worker.",
                  "fix": "Inspect bridge status and any pending replies before restarting it."}]
     return []
-
-
-def _sentence(text):
-    text = text.strip()
-    return (text[:1].upper() + text[1:] + ("" if text.endswith(".") else ".")) if text else ""
 
 
 def tool_findings(cfg, now, deep):
@@ -379,7 +413,7 @@ def findings(cfg=None, now=None, deep=True):
             out.extend(role_findings(role, cfg, now))
         except Exception:
             continue
-    for part in (antigravity_findings, bridge_findings, model_findings):
+    for part in (named_findings, antigravity_findings, bridge_findings, model_findings):
         try:
             out.extend(part(cfg, now))
         except Exception:
@@ -410,7 +444,7 @@ def report(cfg=None, now=None, deep=True):
     if not found and not swlib.enabled_roles(cfg):
         lines = ["No cached faults found. Use status to verify the configured sign-ins."]
     elif not found:
-        lines = ["Second Wind is healthy. Nothing needs you."]
+        lines = ["Cached readings look healthy. Use status to verify live sign-ins."]
     else:
         lines = ["Second Wind health: %s." % ", ".join(part for part in (
             "%d thing%s need%s you" % (len(fixes), "" if len(fixes) == 1 else "s",

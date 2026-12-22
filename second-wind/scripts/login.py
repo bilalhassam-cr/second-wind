@@ -43,7 +43,7 @@ def signed_out(cfg, now=None):
     found = []
     for item in health.findings(cfg, now, deep=False):
         role = labels.get(item.get("who"))
-        if item.get("code") == "login" and role and role not in found:
+        if item.get("code") == "login" and "account" not in item and role and role not in found:
             found.append(role)
     return found
 
@@ -84,21 +84,21 @@ def run_client(step, wait, argv=None):
             child.wait(timeout=5)
         except subprocess.TimeoutExpired:
             child.kill()
+            child.wait()
         return "timeout"
     except KeyboardInterrupt:
         child.terminate()
+        try:
+            child.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
         return "failed 130"
     return "done" if code == 0 else "failed %d" % code
 
 
 def read_again(role):
     """One forced reading of this role, by the same reader the timer uses."""
-    stand_in = os.environ.get("SW_LOGIN_TEST_REFRESH")
-    if stand_in:
-        subprocess.run([sys.executable, "-c", stand_in], timeout=60)
-        return
-    if os.environ.get("SW_LOGIN_NO_REFRESH"):
-        return
     try:
         subprocess.run(["sh", os.path.join(HERE, "usage-refresh.sh"), "--force", "--only", role],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=240)
@@ -109,6 +109,14 @@ def read_again(role):
 AGAIN = ("Try again", [])
 
 
+def reading_version(role):
+    try:
+        info = os.stat(swlib.usage_path(role))
+        return info.st_ino, info.st_mtime_ns, info.st_size
+    except OSError:
+        return None
+
+
 def verdict(role, cfg, step):
     """(signed in, lines, choices) from the reading taken after the sign-in.
     A choice is a button's label and the arguments that carry it out."""
@@ -116,28 +124,27 @@ def verdict(role, cfg, step):
     swlib.settle_plans(cfg)
     usage = swlib.load_usage(role)
     seen, wanted = swlib._known(usage.get("account")), step["account"]
+    kind = swlib.status_kind(role)
+    state = swlib.freshness(role, cfg=cfg)
+    if kind == "login":
+        return False, ["%s is still signed out: the sign-in was not completed." % label], [AGAIN]
+    if kind not in ("ok", "none") or state not in ("fresh", "stale") or (wanted and not seen):
+        message = health.said(swlib.status(role)) if kind not in ("ok", "none") else ""
+        return False, ["%s could not verify the sign-in. %s" % (label, message or "No current identity reading.")], []
     keep = ("Keep %s" % (seen or "it"), ["--keep"])
     if seen and wanted and seen.lower() != wanted.lower():
         return False, [
             "%s is signed in as %s, not %s: the browser was on the other account." % (label, seen, wanted),
             "  To change it, switch the browser to %s, then choose Switch account." % wanted,
             "  If %s is right, choose to keep it." % seen], [("Switch account", ["--switch"]), keep]
-    kind = swlib.status_kind(role)
-    state = swlib.freshness(role, cfg=cfg)
-    if kind in ("ok", "none") and state in ("fresh", "stale"):
-        drift = swlib.identity_drift(role, cfg)
-        if drift:
-            return False, ["%s: %s." % (label, drift),
-                           "  If that is right, choose to keep it."], [keep]
-        who = " as %s" % seen if seen else ""
-        plan = swlib._known(usage.get("plan"))
-        return True, ["%s is signed in%s%s. Its usage reads again."
-                      % (label, who, ", plan %s" % plan if plan else "")], []
-    if kind == "login":
-        return False, ["%s is still signed out: the sign-in was not completed." % label], [AGAIN]
-    message = health.said(swlib.status(role)) or "no reading yet"
-    return False, ["%s: the sign-in ran, but its usage could not be read: %s" % (label, message),
-                   "  It is read again within a few minutes."], []
+    drift = swlib.identity_drift(role, cfg)
+    if drift:
+        return False, ["%s: %s." % (label, drift),
+                       "  If that is right, choose to keep it."], [keep]
+    who = " as %s" % seen if seen else ""
+    plan = swlib._known(usage.get("plan"))
+    return True, ["%s is signed in%s%s. Its usage reads again."
+                  % (label, who, ", plan %s" % plan if plan else "")], []
 
 
 def sign_in(role, cfg, wait):
@@ -159,7 +166,11 @@ def sign_in(role, cfg, wait):
         print("%s: the client's own sign-in stopped with an error (exit %s). What it said "
               "is above." % (label, outcome.split()[1]))
         return False, [AGAIN]
+    before = reading_version(role)
     read_again(role)
+    if reading_version(role) == before and swlib.status_kind(role) in ("ok", "none"):
+        print("%s could not verify the new sign-in. No new usage reading arrived." % label)
+        return False, []
     ok, lines, choices = verdict(role, cfg, step)
     print("\n".join(lines))
     return ok, choices
@@ -175,11 +186,17 @@ def switch(role, cfg, wait):
 def keep(role, cfg):
     """Accept the account, and for Codex the plan, that is signed in now."""
     label = swlib.role_label(role, cfg)
+    if (swlib.freshness(role, cfg=cfg) not in ("fresh", "stale") or
+            swlib.status_kind(role) not in ("ok", "none") or
+            not swlib._known(swlib.load_usage(role).get("account"))):
+        print("%s needs a current reading before accepting the signed-in account." % label)
+        return False, []
     try:
         subprocess.run([sys.executable, os.path.join(HERE, "setup.py"), "--repin", role],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
-    except (OSError, subprocess.TimeoutExpired):
-        pass
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120, check=True)
+    except (OSError, subprocess.SubprocessError):
+        print("%s could not save the change. Check the current sign-in again." % label)
+        return False, []
     cfg = swlib.load_config()
     if swlib.identity_drift(role, cfg):
         print("%s: could not be accepted, because it has no current reading. It is read "
