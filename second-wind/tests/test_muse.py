@@ -356,6 +356,23 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(self.app.current, 1)
         self.assertIn(('return', 1), self.app.actions)
 
+    def test_explicit_main_selects_main_even_when_the_visible_side_chat_has_no_title(self):
+        self.app.chats.append({"name": "", "messages": []})
+        self.app.current = 2
+        self.window.send("[second-wind aa] hi", "second-wind aa", main=True)
+        self.assertEqual(self.app.actions[0], ("press", "Main chat"))
+        self.assertEqual(self.app.chats[0]["messages"][-1], ("user", "[second-wind aa] hi"))
+        self.assertEqual(self.app.chats[2]["messages"], [])
+
+    def test_ambiguous_main_controls_are_never_pressed(self):
+        tree = self.app.tree()
+        nav = next(n for n in tree.walk() if n.desc == "Side chats")
+        nav.children.insert(0, node("AXButton", title="Main chat"))
+        self.assertFalse(mw.read_screen(tree).ok)
+        with mock.patch.object(self.app, "tree", return_value=tree), self.assertRaises(mw.Unrecognised):
+            self.window.ready()
+        self.assertEqual(self.app.actions, [])
+
     def test_nothing_is_touched_while_a_draft_sits_in_the_box(self):
         self.app.draft = 'half a thought'
         with self.assertRaises(mw.NotSent) as caught:
@@ -611,6 +628,11 @@ class RunnerTests(unittest.TestCase):
         self.assertTrue(self.state()['open'])
         self.assertIn(self.state()['tag'], self.cli('muse', 'doctor')[1])
         self.assertIn('Run muse check', err)
+        with mock.patch.object(muse, "open_window", side_effect=AssertionError("reopened")):
+            status, message, _ = self.cli("status", "muse")
+        self.assertEqual(status, 3)
+        self.assertIn("muse check", message)
+        self.assertNotIn("PONG", message)
         row = json.loads(next((self.home / 'log').glob('*.jsonl')).read_text().splitlines()[-1])
         self.assertEqual(row['delivery'], 'pending')
         self.assertEqual(self.run_job('--detach')[0], 2)

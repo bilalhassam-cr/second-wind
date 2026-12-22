@@ -335,11 +335,13 @@ def read_screen(root):
     screen.composer = composers[0] if len(composers) == 1 else None
     new_chats = [n for n in nav.walk() if n.role == "AXButton" and n.label == "New side chat"] if nav else []
     screen.new_side_chat = new_chats[0] if len(new_chats) == 1 else None
+    main_chats = []
     for node in nav.children if nav is not None else ():
         if node.role == "AXHeading":
             break
         if node.role == "AXButton" and _named(node.label, "Main chat"):
-            screen.main_chat = node
+            main_chats.append(node)
+    screen.main_chat = main_chats[0] if len(main_chats) == 1 else None
     missing = [name for name, found in (("the conversation", log), ("the message box", screen.composer),
                                         ("New side chat", screen.new_side_chat),
                                         ("Main chat", screen.main_chat)) if found is None]
@@ -539,9 +541,10 @@ class Window:
             self.origin = screen.chat
             self.tag = tag
             if main:
-                if screen.chat:
-                    self.show("")
-                    screen = self.wait(lambda s: not s.chat and not s.draft, 15, "the main chat did not open")
+                # An untitled side chat has the same composer label as
+                # Main chat. Explicitly select the unique navigation control.
+                self.press(screen.main_chat, "Main chat")
+                screen = self.wait(lambda s: not s.chat and not s.draft, 15, "the main chat did not open")
             else:
                 self.press(screen.new_side_chat, "New side chat")
                 screen = self.wait(lambda s: not s.messages and not s.draft and not s.chat, 15,

@@ -589,6 +589,13 @@ def account_status(config, name):
     """A bounded, public subset of the auth result. Never print raw JSON."""
     try:
         profile = account(config, name)
+        if profile.get("kind") == "muse":
+            muse = _sibling("muse")
+            path = muse.state_path(profile)
+            saved = muse.read_state(path) if path.exists() else {}
+            if saved.get("open") or saved.get("unread"):
+                action = remote_action(config, profile, "check")
+                raise WindError(f"Muse delivery pending. Run {action} before another send.")
         result = auth_status(profile)
         verified = profile.get("kind", "claude") == "claude" or bool(result.get("identity_verified"))
         return {"name": name, "state": "READY" if verified else "AUTH",
