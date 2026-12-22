@@ -318,6 +318,12 @@ def codex_identity(profile):
 
 
 def other_auth_status(profile: dict[str, Any], kind: str, *, inspect=True) -> dict[str, Any]:
+    # account/read confirms the sign-in method and the pin in one process.
+    # Only use the old CLI query if structured status is unavailable.
+    if kind == "codex" and (inspect or profile.get("expected_email")):
+        result = codex_identity(profile)
+        if result is not None:
+            return result
     command = {"codex": ["login", "status"], "grok": ["models"], "cursor": ["status"],
                "antigravity": ["models"]}[kind]
     client, env = client_binary(profile), clean_env(profile)
@@ -342,10 +348,6 @@ def other_auth_status(profile: dict[str, Any], kind: str, *, inspect=True) -> di
             raise WindError("Cursor is configured for API-key authentication but CURSOR_API_KEY is absent")
     if kind == "codex" and not re.search(r"logged in.*ChatGPT", output, re.I):
         raise WindError("Codex must report a ChatGPT sign-in, not API-key authentication")
-    if kind == "codex" and (inspect or profile.get("expected_email")):
-        result = codex_identity(profile)
-        if result is not None:
-            return result
     emails = re.findall(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", output)
     actual = emails[0] if emails else ""
     expected = profile.get("expected_email", "")

@@ -24,6 +24,7 @@ VENDOR_KEYS = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN",
                "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")
 STUB = """#!/bin/sh
 if [ "$1" = auth ]; then echo '{"loggedIn":true,"authMethod":"claude.ai","email":"user@example.com"}'; exit 0; fi
+if [ "$1" = app-server ]; then exit 2; fi
 if [ "$1" = login ]; then echo 'Logged in using ChatGPT'; exit 0; fi
 if [ "$1" = mcp ]; then printf '[{"name":"writer","enabled":true}]\\n'; exit 0; fi
 if [ "$1" = models ]; then echo 'model'; exit 0; fi
@@ -329,6 +330,7 @@ class CodexHomes(unittest.TestCase):
         # Without this, Codex retries the API five times with no token and the
         # 401s are logged as the reply.
         stub = """#!/bin/sh
+if [ "$1" = app-server ]; then exit 2; fi
 if [ "$1" = login ]; then echo 'Not logged in' >&2; exit 1; fi
 env > "$SW_TEST_ENV"
 echo 'stub worker reply'
@@ -341,7 +343,7 @@ echo 'stub worker reply'
         done = self.run_codex("codex2", expect=2)
         self.assertIn("authentication check failed", done.stderr)
         self.assertIn("Not logged in", done.stderr)
-        self.assertFalse(os.path.exists(self.seen), "the client must not have run")
+        self.assertFalse(os.path.exists(self.seen), "the worker must not have run")
         self.assertEqual(glob.glob(os.path.join(self.log, "*.md")), [])
 
 

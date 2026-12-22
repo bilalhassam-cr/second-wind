@@ -144,11 +144,31 @@ class ClientTests(unittest.TestCase):
         self.assertNotIn("PRIVATE", child.stdout)
         self.assertEqual(json.loads(child.stdout)["accounts"][0]["state"], "READY")
 
+    def test_modern_check_starts_one_client_and_never_repeats_login_status(self):
+        with mock.patch.object(sw.subprocess, "run", side_effect=AssertionError("second client")):
+            result = sw.auth_status(self.profile, inspect=False)
+        self.assertTrue(result["identity_verified"])
+        self.assertEqual((self.folder / "requests").read_text().splitlines(),
+                         ["initialize", "initialized", "account/read"])
+
     def test_mismatch_and_unreported_email_fail_the_pin(self):
         with self.assertRaisesRegex(sw.WindError, "identity mismatch"):
             sw.auth_status(dict(self.profile, expected_email="different@example.com"))
         with mock.patch.dict(os.environ, FAKE="no-email"), self.assertRaisesRegex(sw.WindError, "mismatch"):
             sw.auth_status(self.profile)
+
+    def test_unsigned_modern_run_never_opens_a_worker_or_uses_a_second_sign_in(self):
+        prompt = self.folder / "prompt"
+        prompt.write_text("private")
+        for mode in ("signed-out", "api", "no-email"):
+            with mock.patch.dict(os.environ, FAKE=mode):
+                result = self.cli("run", "codex", "--work", "--prompt-file", str(prompt))
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertNotIn("private", result.stderr)
+            self.assertFalse((self.folder / "unexpected").exists())
+            self.assertFalse(list((self.folder / "log").glob("*.md")))
+        self.assertEqual((self.folder / "requests").read_text().splitlines(),
+                         ["initialize", "initialized", "account/read"] * 3)
 
     def test_legacy_login_is_marked_unverified(self):
         with mock.patch.object(cc, "connect", side_effect=cc.Unavailable):

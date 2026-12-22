@@ -90,6 +90,14 @@ class Base(unittest.TestCase):
 
 
 class ParserTests(Base):
+    def test_interleaved_variants_preserve_order_and_report_distinct_levels(self):
+        rows, order = models.parse_suffixed([("z-high", "Z"), ("alpha-none", "A"),
+                                              ("z-low", "Low"), ("z-high", "Alt"), ("other", "O")])
+        self.assertEqual(order, ["z", "alpha", "other"])
+        self.assertEqual([row["family_efforts"] for row in rows],
+                         [["high", "low"], ["none"], ["high", "low"], ["high", "low"], []])
+        self.assertIsNot(rows[0]["family_efforts"], rows[2]["family_efforts"])
+
     def test_agy_list_groups_levels_and_names_the_top_family(self):
         data = models.parse_agy(AGY_LIST)
         self.assertEqual(data["top_family"], "gemini-4-neon")

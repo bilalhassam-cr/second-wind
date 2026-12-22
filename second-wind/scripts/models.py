@@ -123,17 +123,19 @@ def parse_codex_cache(data):
 def parse_suffixed(pairs):
     """``[(id, label)]`` where a thinking level may end the id, as agy and
     Cursor list them. Every id is kept as given; ``families`` groups them."""
-    models, families = [], []
+    models, families = [], {}
     for model_id, text in pairs:
         base, effort = split_effort(model_id)
+        levels = families.setdefault(base, [])
+        if effort and effort not in levels:
+            levels.append(effort)
         models.append({"id": model_id, "label": text, "efforts": None, "default_effort": None,
                        "family": base, "effort": effort})
-        if base not in families:
-            families.append(base)
+    # Preserve the client's family and level order without rescanning the
+    # whole catalogue for each variant. Give each row its own list.
     for model in models:
-        model["family_efforts"] = [m["effort"] for m in models
-                                   if m["family"] == model["family"] and m["effort"]]
-    return models, families
+        model["family_efforts"] = families[model["family"]].copy()
+    return models, list(families)
 
 
 def parse_agy(text):
