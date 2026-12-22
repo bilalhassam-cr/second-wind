@@ -778,7 +778,16 @@ def cmd_write(a):
     if not swlib.has_jq():
         sys.exit("second-wind: jq is not on PATH. The status line and the refresh "
                  "script both need it. Install jq, then run --write again.")
+    import second_wind as runner
     previous = swlib.load_config()
+    if os.path.exists(config_file()):
+        # The silent fallback used inside hooks must never overwrite a
+        # damaged file, or a newer schema this wizard cannot understand.
+        try:
+            check = previous.get("version")
+            runner.normalise_config(dict(previous, version=4) if check in (2, 3) else previous)
+        except runner.WindError as exc:
+            sys.exit("second-wind: cannot update the existing config: %s. File left intact." % exc)
     found = discover()
     by_dir = {p["config_dir"]: p for p in found.get("claude_profiles", [])}
 
@@ -869,10 +878,17 @@ def cmd_write(a):
     carry("field_notes",
           ("on" if prev_notes else "off") if isinstance(prev_notes, bool) else None,
           "off", "field notes")
-    prev_full = prev_codex.get("full_access")
-    carry("codex_full_access",
-          ("on" if prev_full else "off") if isinstance(prev_full, bool) else None,
-          "off", "codex full access")
+    def full_access(role, home):
+        if a.codex_full_access is not None:
+            return a.codex_full_access == "on"
+        old = previous.get(role) or {}
+        root = old.get("config_dir") or ("~/.codex" if role == "codex" else "")
+        before, now = old.get("account"), (found.get(role) or {}).get("account")
+        if before and "@" in str(before) and str(now).casefold() != str(before).casefold():
+            return False
+        # Never spread one role's elevated permissions to a second sign-in.
+        return bool(home and root and old.get("enabled") is True and old.get("full_access") is True
+                    and os.path.realpath(expand(root)) == os.path.realpath(expand(home)))
 
     for name, value in (("--five-hour", a.five_hour), ("--seven-day", a.seven_day)):
         if not isinstance(value, int) or not 1 <= value <= 100:
@@ -986,7 +1002,6 @@ def cmd_write(a):
         sys.exit("second-wind: nothing to delegate to. Connect at least one "
                  "worker first.")
 
-    full = a.codex_full_access == "on"
     cursor_reads = bool(cursor_on and (found.get("cursor") or {}).get("can_read_usage"))
 
     level = LEVELS[a.level]
@@ -994,20 +1009,10 @@ def cmd_write(a):
     launchd_on = (not a.no_launchd and sys.platform == "darwin"
                   and not in_temp_home())
     folder = workdir_path()
-    os.makedirs(sw_home(), exist_ok=True)
-    os.makedirs(os.path.join(sw_home(), "log"), exist_ok=True)
-    os.makedirs(folder, exist_ok=True)
-    # the log holds whole prompts and replies, so keep the tree private
-    os.chmod(sw_home(), 0o700)
-    os.chmod(os.path.join(sw_home(), "log"), 0o700)
-    os.chmod(folder, 0o700)
-
-    # Before the plist, because the plist names a file in here.
-    mirror = swlib.sync_runtime(os.path.dirname(HERE))
 
     cfg = {
         "version": swlib.CONFIG_VERSION,
-        "created": time.strftime("%Y-%m-%d"),
+        "created": previous.get("created") or time.strftime("%Y-%m-%d"),
         "level": a.level,
         "primary": {
             "kind": "claude", "label": a.primary_label,
@@ -1032,11 +1037,11 @@ def cmd_write(a):
             "read_for": "primary",
         },
         "codex": codex_block(previous, "codex", codex_on, codex_home, codex_default,
-                             found.get("codex"), full, label=a.codex_label),
+                             found.get("codex"), full_access("codex", codex_home), label=a.codex_label),
         "codex2": codex_block(previous, "codex2", codex2_on, codex2_home, False,
-                              found.get("codex2"), full, label=a.codex2_label),
+                              found.get("codex2"), full_access("codex2", codex2_home), label=a.codex2_label),
         "codex3": codex_block(previous, "codex3", codex3_on, codex3_home, False,
-                              found.get("codex3"), full, label=a.codex3_label),
+                              found.get("codex3"), full_access("codex3", codex3_home), label=a.codex3_label),
         "grok": {
             "kind": "grok", "label": "Grok", "enabled": grok_on,
             "account": "unknown", "plan": "SuperGrok or X Premium+",
@@ -1071,10 +1076,26 @@ def cmd_write(a):
         # paths do not work: a Bash tool call runs in the user's project, not here.
         "skill_dir": tilde(os.path.dirname(HERE)),
     }
-    for shared in ("accounts", "aliases"):
-        if shared in previous:
-            cfg[shared] = previous[shared]
-    swlib.write_json_atomic(config_file(), cfg)
+    # Carry over custom settings that have no wizard switch, including
+    # per-account model preferences, aliases and the opt-in probe policy.
+    for key, old in previous.items():
+        if key not in cfg:
+            cfg[key] = old
+        elif isinstance(old, dict) and isinstance(cfg[key], dict):
+            cfg[key] = {**old, **cfg[key]} if key != "log" else {**cfg[key], **old}
+    if previous.get("log_dir") and not (previous.get("log") or {}).get("dir"):
+        cfg["log"]["dir"] = previous["log_dir"]
+    try:
+        runner.normalise_config(cfg)
+    except runner.WindError as exc:
+        sys.exit("second-wind: %s. Keep the existing named account or choose a different role. "
+                 "No config or hooks changed." % exc)
+
+    for directory in (sw_home(), os.path.join(sw_home(), "log"), folder):
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        os.chmod(directory, 0o700)
+    mirror = swlib.sync_runtime(os.path.dirname(HERE))
+    runner.write_config(cfg)
     swlib.field_note("write", cfg=cfg, level=a.level,
                      workers=[role for role in swlib.enabled_roles(cfg) if role != "primary"],
                      changed=changed_names, forced=bool(a.force))
@@ -2103,7 +2124,7 @@ def build_parser():
                              "\"Codex work\" (carried forward on a rerun)")
     ap.add_argument("--codex-full-access", choices=["on", "off"], default=None,
                     help="let every Codex role run unsandboxed in work mode "
-                         "(default off; carried forward on a rerun)")
+                         "(default off, retained individually for unchanged profiles)")
     ap.add_argument("--grok", choices=["auto", "on", "off"], default="off",
                     help=worker_help)
     ap.add_argument("--cursor", choices=["auto", "on", "off"], default="off",

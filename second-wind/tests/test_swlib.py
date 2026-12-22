@@ -2350,6 +2350,55 @@ class WriteRerun(Base):
         self.assertEqual(cfg["refresh"]["interval_minutes"], 45)
         self.assertTrue(cfg["refresh"]["model_picker"])
 
+    def test_wizard_keeps_custom_logging_models_and_creates_private_backups(self):
+        self.write()
+        cfg = self.config()
+        cfg["models"] = {"probe_claude": True}
+        cfg["secondary"].update(model="sonnet", effort="high")
+        cfg["log"].update(max_exchange_kb=356, prune_days=12)
+        cfg["created"] = "2025-10-12"
+        swlib.write_json_atomic(swlib.config_path(), cfg)
+        self.write()
+        after = self.config()
+        for key in ("models", "log", "created"):
+            self.assertEqual(after[key], cfg[key])
+        self.assertEqual(after["secondary"]["model"], "sonnet")
+        self.assertEqual(after["secondary"]["effort"], "high")
+        backups = [os.path.join(swlib.sw_home(), x) for x in os.listdir(swlib.sw_home())
+                   if x.startswith("config.backup-")]
+        self.assertEqual(read_json(backups[-1]), cfg)
+        self.assertEqual(os.stat(backups[-1]).st_mode & 0o777, 0o600)
+
+    def test_corrupt_or_newer_setup_stays_intact(self):
+        for text in ("broken", "[]", '{"version":500}'):
+            with open(swlib.config_path(), "w") as handle:
+                handle.write(text)
+            with self.assertRaisesRegex(SystemExit, "File left intact"):
+                self.write()
+            self.assertEqual(read_text(swlib.config_path()), text)
+
+    def test_wizard_does_not_enable_a_role_over_a_named_account(self):
+        cfg = dict(version=4, accounts={"secondary": {"kind": "codex", "label": "Alt"}})
+        swlib.write_json_atomic(swlib.config_path(), cfg)
+        with self.assertRaisesRegex(SystemExit, "duplicates a configured role"):
+            self.write()
+        self.assertEqual(self.config(), cfg)
+        self.assertFalse(os.path.exists(os.path.join(self.primary_dir, "settings.json")))
+
+    def test_wizard_never_copies_full_access_to_another_codex_sign_in(self):
+        first, second = (os.path.join(self.home, d) for d in ("one", "two"))
+        for directory in (first, second):
+            os.makedirs(directory)
+        probe = dict(installed=True, logged_in=True, account="test@example.com")
+        with mock.patch.object(sw_setup.sw_discover, "codex_info", return_value=probe):
+            self.write("--codex", "on", "--codex-dir", first, "--codex-full-access", "on")
+            self.write("--codex", "on", "--codex2", "on", "--codex2-dir", second)
+            self.assertTrue(self.config()["codex"]["full_access"])
+            self.assertFalse(self.config()["codex2"]["full_access"])
+            probe["account"] = "other@example.com"
+            self.write("--codex", "on")
+            self.assertFalse(self.config()["codex"]["full_access"])
+
     def test_picker_routes_are_carried_forward_and_validated(self):
         self.write("--picker-routes",
                    "second-wind/codex/gpt-6.1-sol/high, second-wind/personal")
