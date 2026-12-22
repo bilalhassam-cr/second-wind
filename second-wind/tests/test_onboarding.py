@@ -110,6 +110,10 @@ class Start(unittest.TestCase):
             self.assertIn("review", result)
             self.assertNotIn("NO_SUCH_KEY", result)
             self.assertIn("no local sandbox", result)
+            old = subprocess.run(["sh", str(ROOT / "second-wind/scripts/run.sh"), name, "-", "--dry-run"],
+                                 env=self.env, cwd=self.home, text=True, capture_output=True, timeout=8)
+            self.assertEqual(old.returncode, 0, old.stderr)
+            self.assertIn("review", old.stdout)
         self.assertEqual(list(self.state.iterdir()), [self.config])
 
     def test_named_limits_avoid_legacy_files_and_expired_readings(self):

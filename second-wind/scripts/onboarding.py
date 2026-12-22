@@ -282,14 +282,14 @@ def usage(args):
     return 1 if errors else 0
 
 
-def pending(profile):
+def pending(profile, cfg):
     """Look at local state flags only. Never include a message in the dashboard."""
     kind = profile.get("kind")
     if kind == "muse":
         import muse
-        states = [(muse.state_path(profile), f"muse {profile['_role']} check")]
+        states = [(muse.state_path(profile), sw.remote_action(cfg, profile, "check"))]
     elif kind == "grokbot":
-        states = [(sw.grokbot_state(profile, bot), f"grokbot {profile['_role']} check --bot {shlex.quote(bot)}")
+        states = [(sw.grokbot_state(profile, bot), sw.remote_action(cfg, profile, "check") + " --bot " + shlex.quote(bot))
                   for bot in profile["bots"]]
     else:
         return []
@@ -332,7 +332,7 @@ def overview(release):
             row = {"name": name, "client": kind, "label": profile["label"],
                    "model": entry.get("model"), "effort": entry.get("effort"),
                    "aliases": sorted(a for a, target in cfg["aliases"].items() if target == name),
-                   "usage": usage_row(name, profile, raw, now), "pending": pending(profile),
+                   "usage": usage_row(name, profile, raw, now), "pending": pending(profile, cfg),
                    "installed": installed(kind, profile)}
             if row["installed"] is False:
                 page["issues"].append(f"{name} · {BINARY.get(kind, kind)} not found")
@@ -353,7 +353,8 @@ def overview(release):
             page["commands"].append("migrate-codex-wind")
         if page["available"]:
             page["commands"].append("init " + page["available"][0])
-        page["commands"].append("muse doctor")
+        if sys.platform == "darwin":
+            page["commands"].append("muse doctor")
     elif page["accounts"]:
         choices = [row for row in page["accounts"] if row["installed"] and not row["pending"]]
         choices.sort(key=lambda r: (r["usage"]["state"] == "identity mismatch" or
@@ -364,7 +365,7 @@ def overview(release):
             page["commands"] += [f"status {name}", f"run {name} --review --dry-run"]
         for row in page["accounts"]:
             if row["client"] in ("muse", "grokbot") and not row["pending"]:
-                page["commands"].append(f"{row['client']} {row['name']} doctor")
+                page["commands"].append(sw.remote_action(cfg, sw.account(cfg, row["name"]), "doctor"))
     page["commands"] = list(dict.fromkeys(page["commands"]))
     return swlib.scrub(page)
 

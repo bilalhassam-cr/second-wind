@@ -302,7 +302,7 @@ def read_screen(root):
     nodes = list(root.walk())
     for node in nodes:
         if node.role == "AXSheet" or node.sub in DIALOGS:
-            screen.reason = "a dialog is open in Muse: " + (node.label or node.role)
+            screen.reason = "a dialog is open in Muse. Close it before continuing."
             return screen
     pages = [node for node in nodes if node.role == "AXWebArea"]
     if not pages:
@@ -335,12 +335,8 @@ def read_screen(root):
                                         ("New side chat", screen.new_side_chat),
                                         ("Main chat", screen.main_chat)) if found is None]
     if missing:
-        seen = []
-        for node in inside:
-            if node.role in ("AXButton", "AXLink", "AXHeading") and node.label and node.label not in seen:
-                seen.append(node.label)
-        screen.reason = ("Muse is not showing the chat (no " + ", no ".join(missing) + "). On screen: " +
-                         (", ".join(seen[:12]) or "nothing with a label"))
+        # Unknown labels, including dialog titles, can contain names and file paths.
+        screen.reason = "Muse is not showing the chat (no " + ", no ".join(missing) + ")."
         return screen
     screen.ok = True
     screen.draft = screen.composer.value
@@ -400,12 +396,21 @@ class Window:
         self.origin = None
         self.tag = None
         self.leave_open = False
+        self.deadline = None
+
+    def until(self, seconds):
+        end = self.clock() + seconds
+        return min(end, self.deadline) if self.deadline is not None else end
+
+    def before_action(self):
+        if self.deadline is not None and self.clock() >= self.deadline:
+            raise NotSent("the send deadline expired. Check the draft in Muse.")
 
     def screen(self):
         return read_screen(self.backend.tree())
 
     def wait(self, test, seconds, failure, error=MuseError):
-        end = self.clock() + seconds
+        end = self.until(seconds)
         while True:
             screen = self.screen()
             if not screen.ok and screen.reason.startswith("a dialog is open"):
@@ -468,7 +473,7 @@ class Window:
     def ready(self, error=NotSent):
         """The chat screen, with the right assistant on it."""
         started = self.backend.prepare()
-        end = self.clock() + (60 if started else 6)
+        end = self.until(60 if started else 6)
         while True:
             root = self.backend.tree()
             screen = read_screen(root)
@@ -476,10 +481,10 @@ class Window:
                 # Running with its window closed: ask for the window again,
                 # behind whatever is in front, and allow it time to load.
                 self.backend.reopen()
-                started, end = True, self.clock() + 60
+                started, end = True, self.until(60)
             if screen.ok or self.clock() >= end or screen.reason.startswith("a dialog is open"):
                 break
-            self.sleep(1)
+            self.sleep(min(1, max(0, end - self.clock())))
         if not screen.ok:
             raise Unrecognised("UNRECOGNISED SCREEN: " + screen.reason)
         if screen.approval:
@@ -496,12 +501,18 @@ class Window:
         Changing the chat under someone who is typing would send their words to
         the wrong place, so a window in use is left alone.
         """
-        end = self.clock() + seconds
+        # Check platform, permission and lock first. A locked Mac should
+        # report that immediately, not after the foreground activity wait.
+        screen = self.ready()
+        end = self.until(seconds)
+        waited = False
         while self.backend.in_use():
             if self.clock() >= end:
                 raise NotSent("Muse is in use at the moment; try again when it is free")
-            self.sleep(3)
-        screen = self.ready()
+            self.sleep(min(3, max(0, end - self.clock())))
+            waited = True
+        if waited:
+            screen = self.ready()
         if screen.draft:
             raise NotSent("there is an unsent draft in Muse's message box; send or clear it first")
         return screen
@@ -515,6 +526,7 @@ class Window:
         try:
             screen = self.free()
             self.safe_to_act(screen)
+            self.before_action()
             self.origin = screen.chat
             self.tag = tag
             if main:
@@ -527,17 +539,25 @@ class Window:
                                    "the new side chat did not open")
             self.safe_to_act(screen)
             history = screen.messages
+            self.before_action()
             self.backend.set_value(screen.composer, text)
             screen = self.wait(lambda s: _same(s.draft, text) and s.send is not None, 10,
                                "the message could not be verified. Check the draft in Muse.")
             self.safe_to_act(screen, draft=text)
             if screen.chat or screen.messages != history:
                 raise NotSent("the conversation changed before Send. Check the draft in Muse.")
+            sending()
+            # Saving the recovery record can take long enough for the draft,
+            # assistant or active conversation to change. Discard stale AX refs.
+            screen = self.screen()
+            self.safe_to_act(screen, draft=text)
+            if screen.chat or screen.messages != history or screen.send is None:
+                raise NotSent("the conversation changed before Send. Check the draft in Muse.")
+            self.before_action()
         except NotSent:
             raise
         except MuseError as exc:
             raise NotSent(str(exc)) from None
-        sending()
         self.press(screen.send, "Send")
         screen = self.wait(lambda s: replies_after(s.messages, tag) is not None and not _same(s.draft, text), 30,
                            "Send was pressed but the message has not appeared in the chat")
@@ -567,8 +587,8 @@ class Window:
     def collect(self, tag, seen, deadline, checkpoint=lambda texts: None, patience=45, last_digest=None):
         """Wait for the reply. Returns (new texts, state): settled, waiting,
         approval or moved. Texts already returned (seen) are not repeated.
-        patience is how long an assistant that has shown no sign of starting
-        is given before the chat is called idle."""
+        An open job with no sign of activity is still pending. A check of an
+        already closed job (patience=0) may return immediately."""
         previous, fresh, started = None, [], self.clock()
         self.reply_start = seen
         was_busy = self.saw_busy
@@ -606,8 +626,7 @@ class Window:
             # assistant says a line, then goes quiet for some seconds before
             # it asks for approval or carries on. With no reply at all, it is
             # given longer to start.
-            elif (now - changed >= QUIET_SECONDS and
-                  (fresh or self.saw_busy or mine or now - started >= patience)):
+            elif now - changed >= QUIET_SECONDS and (fresh or self.saw_busy or mine):
                 return fresh, "settled"
             previous, was_busy = mine, screen.busy
             if now >= deadline:
@@ -840,15 +859,22 @@ class Mac:
             time.sleep(0.05)
 
     def in_use(self):
-        front = subprocess.run(["lsappinfo", "front"], capture_output=True, text=True, timeout=10, check=False).stdout
-        info = subprocess.run(["lsappinfo", "info", "-only", "bundleid", front.strip()],
-                              capture_output=True, text=True, timeout=10, check=False).stdout
-        if self.bundle not in info:
+        front = subprocess.run(["lsappinfo", "front"], capture_output=True, text=True, timeout=10, check=False)
+        if front.returncode or not front.stdout.strip():
+            return True
+        info = subprocess.run(["lsappinfo", "info", "-only", "bundleid", front.stdout.strip()],
+                              capture_output=True, text=True, timeout=10, check=False)
+        bundle = info.stdout.partition("=")[2].strip().strip('"')
+        if info.returncode or not bundle or bundle == "com.apple.loginwindow":
+            return True
+        if self.bundle != bundle:
             return False
-        idle = subprocess.run(["ioreg", "-c", "IOHIDSystem"], capture_output=True, text=True,
-                              timeout=10, check=False).stdout
-        for line in idle.splitlines():
+        idle = subprocess.run(["ioreg", "-r", "-c", "IOHIDSystem", "-d", "1"], capture_output=True, text=True,
+                              timeout=10, check=False)
+        if idle.returncode:
+            return True
+        for line in idle.stdout.splitlines():
             if "HIDIdleTime" in line:
-                digits = "".join(c for c in line.rpartition("=")[2] if c.isdigit())
-                return bool(digits) and int(digits) / 1e9 < IN_USE_SECONDS
+                digits = line.rpartition("=")[2].strip()
+                return not digits.isdecimal() or int(digits) / 1e9 < IN_USE_SECONDS
         return True

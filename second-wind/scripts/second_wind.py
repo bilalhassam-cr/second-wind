@@ -444,6 +444,7 @@ def record_exchange(
     config: dict[str, Any] | None = None,
     model: str = "default",
     effort: str = "default",
+    delivery: str = "",
 ) -> None:
     config = config or load_config()
     rendered_command = " ".join(command)
@@ -492,8 +493,11 @@ def record_exchange(
                       ", used to authenticate to api.cursor.com\n", text, count=1)
     if kind == "muse":
         text = re.sub(r"- Credentials cleared:.*\n- Credentials kept:.*\n",
-                      "- No subprocess is started and no credential is read.\n"
+                      "- No assistant CLI is started and no credential is read.\n"
                       "- Credentials kept: none; the Muse app's own sign-in, through its window\n", text, count=1)
+    if delivery:
+        title = {"unsent": "Unsent prompt", "uncertain": "Attempted prompt"}.get(delivery, "Prompt sent")
+        text = text.replace("## Prompt sent", f"- Delivery: {delivery}\n\n## {title}", 1)
     cap = int((config.get("log") or {}).get("max_exchange_kb", 200)) * 1024
     encoded = text.encode()
     truncated = len(encoded) > cap
@@ -508,6 +512,8 @@ def record_exchange(
            "duration_s": elapsed, "prompt_bytes": len(prompt.encode()), "reply_bytes": len(output.encode()),
            "exchange": str(path), "sandbox": sandbox, "browser_guard": guard,
            "truncated": truncated}
+    if delivery:
+        row["delivery"] = delivery
     ledger = path.parent / (dt.datetime.now().strftime("%Y-%m") + ".jsonl")
     fd = os.open(ledger, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
     try:
@@ -780,6 +786,12 @@ def model_choice(profile, args):
     return model, effort, actual, effort or level or default_effort
 
 
+def remote_action(config, profile, action):
+    kind = profile["kind"]
+    count = sum(p.get("kind") == kind for p in config["accounts"].values())
+    return f"{kind} {profile['_role']} {action}" if count > 1 else f"{kind} {action}"
+
+
 def preview_run(args, profile, config, workspace, mode, timeout, selected, level):
     kind = profile.get("kind", "claude")
     name = profile["_role"]
@@ -788,6 +800,8 @@ def preview_run(args, profile, config, workspace, mode, timeout, selected, level
         print(f"Bot  {grokbot_name(profile, args.bot)} · prompt only, no local files")
     elif kind == "muse":
         chat = "main chat" if args.main_chat else "new side chat"
+        if args.detach:
+            chat += " · return on delivery, collect with muse check"
         print(f"Muse  {profile.get('assistant') or 'assistant unpinned'} · {chat}")
     else:
         print(f"Workspace  {workspace}")
@@ -820,11 +834,16 @@ def command_run(args: argparse.Namespace) -> int:
             raise WindError("resume requires a native session UUID") from None
     if getattr(args, "main_chat", False) and profile.get("kind") != "muse":
         raise WindError("--main-chat is only available for Muse")
+    if getattr(args, "detach", False) and profile.get("kind") != "muse":
+        raise WindError("--detach is only available for Muse")
     kind = profile.get("kind", "claude")
     if args.bot and kind != "grokbot":
         raise WindError("--bot is only available for Grok Bot")
     if not (args.review or args.work):
-        chosen = "review" if kind in ("muse", "grokbot") else (config.get("defaults") or {}).get("mode")
+        fallback = "review" if getattr(args, "legacy_default", False) else None
+        chosen = "review" if kind in ("muse", "grokbot") else (config.get("defaults") or {}).get("mode", fallback)
+        if chosen is not None and chosen not in ("review", "work"):
+            raise WindError("invalid defaults.mode")
         if chosen not in ("review", "work"):
             if args.dry_run:
                 chosen = "review"
@@ -1798,6 +1817,7 @@ def parser() -> argparse.ArgumentParser:
 
     run = commands.add_parser("run", help="delegate one task")
     run.add_argument("account")
+    run.add_argument("--legacy-default", action="store_true", help=argparse.SUPPRESS)
     run.add_argument("--prompt-file", help="read a file or - for standard input")
     run.add_argument("--workspace", default=".", help="defaults to the current directory")
     run.add_argument("--dry-run", action="store_true", help="preview locally without sending a prompt")
@@ -1807,6 +1827,8 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--bot")
     run.add_argument("--main-chat", action="store_true",
                      help="Muse: send in the main chat, not a new side chat")
+    run.add_argument("--detach", action="store_true",
+                     help="Muse: return on confirmed delivery. Collect the reply with muse check.")
     run.add_argument("--model")
     run.add_argument("--effort", help="a thinking level supported by this account and model")
     run.add_argument("--timeout", type=int)

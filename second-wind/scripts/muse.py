@@ -9,6 +9,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import re
 import secrets
 import signal
 import sys
@@ -55,6 +56,27 @@ def state_path(profile):
     return sw.home_dir() / ("muse-" + hashlib.sha256(profile["_role"].encode()).hexdigest() + ".json")
 
 
+def read_state(path):
+    try:
+        state = json.loads(path.read_text())
+        if (isinstance(state, dict) and isinstance(state.get("open"), bool)
+                and isinstance(state.get("title"), str) and isinstance(state.get("workspace"), str)
+                and isinstance(state.get("tag"), str) and re.fullmatch(r"second-wind [a-f0-9]{8}", state["tag"])
+                and type(state.get("seen")) is int and state["seen"] >= 0
+                and isinstance(state.get("unread"), list) and all(isinstance(s, str) for s in state["unread"])):
+            return state
+    except ValueError:
+        pass
+    raise sw.WindError(f"Cannot verify Muse state at {path}. Inspect the chat before sending. File left intact.")
+
+
+def prepare_prompt(text, mode):
+    tag = "second-wind " + secrets.token_hex(4)
+    restriction = ("Report only. Do not send, post, buy, delete, contact anyone or change anything.\n\n"
+                   if mode == "review" else "\n")
+    return tag, "[" + tag + "]\n" + restriction + text
+
+
 def mark_read(state):
     if state["unread"]:
         state["last_digest"] = muse_window.fingerprint(state["unread"][-1])
@@ -67,26 +89,28 @@ def doctor(args):
     if sw.config_path().exists():
         cfg = sw.load_config()
         if args.account or any(p.get("kind") == "muse" for p in cfg["accounts"].values()):
-            _, profile = pick(args)
+            cfg, profile = pick(args)
         else:
             profile = {}
     elif args.account:
         raise sw.WindError("no Muse account is configured yet")
     else:
         profile = {}
+    if profile:
+        path = state_path(profile)
+        state = read_state(path) if path.exists() else {}
+        if state.get("open") or state.get("unread"):
+            print(f"PENDING  Run {sw.remote_action(cfg, profile, 'check')} to collect [{state['tag']}]. Never resend.")
+            return 3
     try:
         inspect_window(profile)
     except muse_window.MuseError as exc:
         print("BLOCKED  " + str(exc))
+        print("For a manual handoff, use muse draft --prompt-file PATH. This sends nothing.")
         return 3
     if not profile:
         print("AVAILABLE  Muse chat is visible. Use muse setup --assistant NAME to pin it.")
     else:
-        path = state_path(profile)
-        state = json.loads(path.read_text()) if path.exists() else {}
-        if state.get("open") or state.get("unread"):
-            print("PENDING  Run muse check to collect the earlier task. Never resend.")
-            return 3
         print("READY  Muse chat and assistant matched." if profile.get("assistant") else
               "AUTH  Muse chat is visible. No assistant name is pinned.")
     return 0
@@ -97,11 +121,12 @@ def status_of(profile):
             "subscriptionType": "Muse"}
 
 
-def finish(config, profile, path, workspace, mode, prompt, output, code, started, diagnostics, delivery):
+def finish(config, profile, path, workspace, mode, prompt, output, code, started, diagnostics, delivery,
+           result=""):
     sw.record_exchange(path, name=profile["_role"], profile=profile, status=status_of(profile),
                        workspace=workspace, mode=mode, command=["muse", "window"], prompt=prompt,
                        output=output, returncode=code, elapsed=time.monotonic() - started,
-                       diagnostics=diagnostics + delivery, config=config)
+                       diagnostics=diagnostics + delivery, config=config, delivery=result)
     if output:
         print(output)
     if diagnostics:
@@ -148,15 +173,12 @@ def run(args, config, profile):
             mode = "work" if args.work else "review"
             # The tag is how the message is found again on the screen, by this
             # run and by a later check.
-            tag = "second-wind " + secrets.token_hex(4)
-            prompt = "[" + tag + "]\n" + (
-                "Report only. Do not send, post, buy, delete, contact anyone or change anything.\n\n"
-                if mode == "review" else "\n") + prompt
+            tag, prompt = prepare_prompt(prompt, mode)
             if mode == "review":
                 diagnostics = "Review restriction is an instruction only, not enforced on the assistant.\n"
             spot = state_path(profile)
             if spot.exists():
-                previous = json.loads(spot.read_text())
+                previous = read_state(spot)
                 if previous.get("unread"):
                     raise sw.WindError("unread replies from the last run; run check first")
                 if previous.get("open"):
@@ -168,6 +190,7 @@ def run(args, config, profile):
             state = {"tag": tag, "title": "", "main": bool(args.main_chat), "seen": 0,
                      "workspace": str(workspace), "mode": mode, "unread": [], "open": False}
             window = open_window(profile)
+            window.deadline = window.clock() + timeout
 
             def sending():
                 nonlocal phase
@@ -179,14 +202,23 @@ def run(args, config, profile):
 
             window.send(prompt, tag, main=state["main"], sending=sending)
             phase = "after"
+            state.update(title=window.title, saw_busy=window.saw_busy)
+            sw.save_grokbot_state(spot, state)
 
             def checkpoint(fresh):
                 if fresh != state["unread"] or window.title != state["title"]:
                     state.update(unread=list(fresh), title=window.title)
                     sw.save_grokbot_state(spot, state)
 
-            texts, outcome = window.collect(tag, 0, window.clock() + timeout, checkpoint)
+            if args.detach:
+                outcome = "detached"
+            else:
+                texts, outcome = window.collect(tag, 0, window.deadline, checkpoint)
         except muse_window.NotSent as exc:
+            if phase == "sending":
+                # The last verification failed after writing the recovery
+                # marker but before pressing Send.
+                phase = "before"
             diagnostics += str(exc) + "\n"
         except KeyboardInterrupt:
             interrupted = True
@@ -205,26 +237,35 @@ def run(args, config, profile):
                                                              "Collect with check; never resend.\n")
         elif interrupted:
             code, delivery = 130, "Delivered. Collect with check; never resend.\n"
+        elif outcome == "detached":
+            code, delivery = 0, (f"Delivered [{tag}]. Reply pending. Run {sw.remote_action(config, profile, 'check')}. "
+                                 "Never resend.\n")
         elif outcome == "settled" and output.strip():
             code, delivery = 0, ""
         elif outcome == "settled":
             code, delivery = 4, "Delivered; the assistant finished without replying. Never resend.\n"
         else:
             code, delivery = 124, WAITING[outcome]
+        result = ("unsent" if phase == "before" else "uncertain" if phase == "sending" else
+                  "complete" if outcome == "settled" else "pending")
         try:
             if window is not None:
+                if result in ("pending", "uncertain") and not window.title and not state["main"]:
+                    window.leave_open = True
                 try:
                     window.restore()
                 except Exception:
                     pass
             if path is not None:
-                finish(config, profile, path, workspace, mode, prompt, output, code, started, diagnostics, delivery)
+                finish(config, profile, path, workspace, mode, prompt, output, code, started, diagnostics, delivery,
+                       result)
                 if state and state["open"]:
                     if window and window.title:
                         state["title"] = window.title
+                    state["saw_busy"] = window.saw_busy
                     if not interrupted:
                         mark_read(state)
-                    if code in (0, 4):
+                    if result in ("complete", "unsent"):
                         state["open"] = False
                     sw.save_grokbot_state(spot, state)
             elif diagnostics:
@@ -259,11 +300,12 @@ def check(args):
     spot = state_path(profile)
     if not spot.exists():
         raise sw.WindError("nothing has been sent from this account; use read for the recent conversation")
-    state = json.loads(spot.read_text())
+    state = read_state(spot)
     window, outcome, diagnostics, interrupted = None, "error", "", False
     with Signals() as signals:
         try:
             window = open_window(profile)
+            window.saw_busy = bool(state.get("saw_busy"))
             window.open_job(state["title"], state["tag"], main=state.get("main", False))
             seen = state["seen"]
 
@@ -313,6 +355,8 @@ def check(args):
                 print(diagnostics.rstrip(), file=sys.stderr)
             if not interrupted:
                 mark_read(state)
+                if window:
+                    state["saw_busy"] = window.saw_busy
                 if outcome == "settled":
                     state["open"] = False
                 sw.save_grokbot_state(spot, state)
@@ -325,7 +369,6 @@ def check(args):
 
 def setup(args):
     name = args.setup_account or args.account or "muse"
-    import re
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", name):
         raise sw.WindError("invalid account name")
     profile = {"kind": "muse", "label": args.label or "Muse"}
@@ -345,7 +388,7 @@ def setup(args):
             profile["label"] = existing["label"]
         path = state_path({"_role": name})
         if path.exists() and existing.get("assistant") != profile.get("assistant"):
-            state = json.loads(path.read_text())
+            state = read_state(path)
             if state.get("open") or state.get("unread"):
                 raise sw.WindError("collect the pending Muse task before changing assistant")
     data["accounts"][name] = profile
@@ -359,6 +402,13 @@ def setup(args):
 
 def command(args):
     try:
+        if args.action == "draft":
+            _, prompt = prepare_prompt(sw.read_prompt(args.prompt_file), "review")
+            print(prompt.rstrip("\n"))
+            print("Manual Muse review. Paste into a new side chat. Nothing sent or tracked.", file=sys.stderr)
+            return 0
+        if args.prompt_file:
+            raise sw.WindError("Only muse draft takes --prompt-file.")
         if args.action == "doctor":
             return doctor(args)
         with sw.conversation_lock("muse-window", "Muse"):
@@ -378,7 +428,7 @@ def _command(args):
         # card. Nothing is sent or pressed; the chat stays in Muse.
         spot = state_path(profile)
         if spot.exists():
-            state = json.loads(spot.read_text())
+            state = read_state(spot)
             state.update(open=False, unread=[])
             sw.save_grokbot_state(spot, state)
         print("the last job is closed here; anything the assistant says later stays in Muse")
@@ -401,7 +451,8 @@ def _command(args):
 def add_parser(commands):
     muse = commands.add_parser("muse", help="talk to the assistant in the Muse desktop app")
     muse.add_argument("account", nargs="?")
-    muse.add_argument("action", choices=("doctor", "read", "check", "drop", "screen", "setup"))
+    muse.add_argument("action", choices=("doctor", "draft", "read", "check", "drop", "screen", "setup"))
+    muse.add_argument("--prompt-file", help="draft: print a review prompt locally from a file or - for stdin")
     muse.add_argument("--last", type=int, default=10)
     muse.add_argument("--wait", type=float, default=30)
     muse.add_argument("--account", dest="setup_account")

@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -219,7 +220,8 @@ class ScreenTests(unittest.TestCase):
     def test_a_dialog_a_missing_page_and_another_page_are_not_the_chat(self):
         dialog = mw.tree_from_text(FIXTURE.read_text())
         dialog.children[0].children.append(node('AXGroup', desc='clip.mp4', sub='AXApplicationDialog'))
-        self.assertIn('a dialog is open in Muse: clip.mp4', mw.read_screen(dialog).reason)
+        self.assertIn('a dialog is open in Muse', mw.read_screen(dialog).reason)
+        self.assertNotIn('clip.mp4', mw.read_screen(dialog).reason)
         sheet = mw.tree_from_text(FIXTURE.read_text())
         sheet.children[0].children.append(node('AXSheet'))
         self.assertFalse(mw.read_screen(sheet).ok)
@@ -228,7 +230,7 @@ class ScreenTests(unittest.TestCase):
             node('AXHeading', title='Welcome back'), node('AXButton', title='Continue')])])
         reason = mw.read_screen(signin).reason
         self.assertIn('not showing the chat', reason)
-        self.assertIn('Welcome back, Continue', reason)
+        self.assertNotIn('Welcome back', reason)
 
     def test_the_tree_survives_being_written_and_read(self):
         again = mw.tree_from_text(mw.tree_to_text(self.root))
@@ -341,7 +343,7 @@ class WindowTests(unittest.TestCase):
         self.app.dialog = 'Update available'
         with self.assertRaises(mw.NotSent) as caught:
             self.window.send('x', 'second-wind aa')
-        self.assertIn('UNRECOGNISED SCREEN: a dialog is open in Muse: Update available', str(caught.exception))
+        self.assertIn('UNRECOGNISED SCREEN: a dialog is open in Muse', str(caught.exception))
         self.assertEqual(self.app.actions, [])
 
     def test_send_is_never_pressed_when_the_box_does_not_hold_the_text(self):
@@ -431,6 +433,37 @@ class WindowTests(unittest.TestCase):
         self.window.send('[second-wind aa] x', 'second-wind aa')
         self.assertEqual(self.window.collect('second-wind aa', 0, self.window.clock() + 600), ([], 'settled'))
 
+    def test_no_busy_indicator_and_a_reply_arriving_after_a_minute(self):
+        self.app.plan = ['idle'] * 32 + [('say', 'Delayed answer')]
+        self.window.send('[second-wind aa] x', 'second-wind aa')
+        self.assertEqual(self.window.collect('second-wind aa', 0, self.window.clock() + 120),
+                         (['Delayed answer'], 'settled'))
+
+    def test_unknown_front_app_locked_screen_and_bad_idle_clock_all_block_actions(self):
+        driver = mw.Mac()
+        for values, busy in (([''], True), (['ASN', ''], True),
+                             (['ASN', '"CFBundleIdentifier"="com.apple.loginwindow"'], True),
+                             (['ASN', '"CFBundleIdentifier"="com.meta.endo"', '"HIDIdleTime" = ?'], True),
+                             (['ASN', '"CFBundleIdentifier"="com.meta.endo"', '"HIDIdleTime" = 120000000000'], False),
+                             (['ASN', '"CFBundleIdentifier"="org.example.app"'], False)):
+            calls = [subprocess.CompletedProcess([], 0, v) for v in values]
+            with self.subTest(values=values), mock.patch.object(mw.subprocess, 'run', side_effect=calls):
+                self.assertEqual(driver.in_use(), busy)
+
+    def test_short_timeout_never_sends_at_the_end_of_a_long_wait(self):
+        self.app.used = True
+        self.window.deadline = self.window.clock() + 1
+        with self.assertRaises(mw.NotSent):
+            self.window.send('[second-wind aa] x', 'second-wind aa')
+        self.assertLess(self.window.clock(), 4)
+        self.assertEqual(self.app.actions, [])
+
+    def test_a_send_that_reaches_its_deadline_while_saving_is_aborted(self):
+        self.window.deadline = self.window.clock() + 20
+        with self.assertRaises(mw.NotSent):
+            self.window.send('[second-wind aa] x', 'second-wind aa', sending=lambda: self.window.sleep(30))
+        self.assertNotIn(('press', 'Send'), self.app.actions)
+
     def test_a_side_chat_opens_on_return_only_while_its_row_has_the_focus(self):
         self.window.show('Boat repair')
         self.assertEqual(self.app.actions, [('focus', 'Boat repair'), ('return', 1)])
@@ -515,6 +548,86 @@ class RunnerTests(unittest.TestCase):
     def test_work_mode_carries_no_report_only_line(self):
         self.assertEqual(self.run_job('--work')[0], 0)
         self.assertNotIn('Report only', self.app.chats[2]['messages'][0][1])
+
+    def test_detached_task_has_a_receipt_and_only_check_collects_the_reply(self):
+        code, out, err = self.run_job('--detach')
+        self.assertEqual((code, out), (0, ''))
+        self.assertIn('Reply pending', err)
+        self.assertTrue(self.state()['open'])
+        self.assertIn(self.state()['tag'], self.cli('muse', 'doctor')[1])
+        self.assertIn('Run muse check', err)
+        row = json.loads(next((self.home / 'log').glob('*.jsonl')).read_text().splitlines()[-1])
+        self.assertEqual(row['delivery'], 'pending')
+        self.assertEqual(self.run_job('--detach')[0], 2)
+        self.assertEqual(self.cli('muse', 'check')[:2], (0, 'PONG\n'))
+        self.assertFalse(self.state()['open'])
+        self.assertEqual(self.app.actions.count(('press', 'Send')), 1)
+        self.assertEqual(self.cli('run', 'other', '--dry-run', '--detach')[0], 2)
+
+    def test_detached_untitled_side_chat_is_kept_visible(self):
+        press = self.app.press
+        def untitled(button):
+            press(button)
+            if button.label == 'Send':
+                self.app.chats[self.app.current]['name'] = ''
+        self.app.press = untitled
+        self.assertEqual(self.run_job('--detach')[0], 0)
+        self.assertEqual(self.app.current, 2)
+        self.assertEqual(self.cli('muse', 'check')[:2], (0, 'PONG\n'))
+
+    def test_after_a_minute_without_any_activity_never_mark_the_job_finished(self):
+        self.app.plan = []
+        self.assertEqual(self.run_job('--timeout', '65')[:2], (124, ''))
+        self.assertEqual(self.cli('muse', 'check', '--wait', '1')[0], 124)
+        self.assertTrue(self.state()['open'])
+        self.app.pending = [('say', 'Late.')]
+        self.assertEqual(self.cli('muse', 'check')[:2], (0, 'Late.\n'))
+        self.assertEqual(self.app.actions.count(('press', 'Send')), 1)
+
+    def test_a_draft_changed_while_saving_the_send_marker_is_preserved(self):
+        write = sw.save_grokbot_state
+        def save(path, state):
+            write(path, state)
+            self.app.draft = 'Other draft'
+        with mock.patch.object(sw, 'save_grokbot_state', side_effect=save):
+            self.assertEqual(self.run_job()[0], 2)
+        self.assertEqual(self.app.draft, 'Other draft')
+        self.assertFalse(self.state()['open'])
+        self.assertNotIn(('press', 'Send'), self.app.actions)
+
+    def test_interrupt_while_pressing_send_cannot_trigger_a_resend(self):
+        press = self.app.press
+        def interrupt(button):
+            press(button)
+            if button.label == 'Send':
+                raise KeyboardInterrupt
+        self.app.press = interrupt
+        self.assertEqual(self.run_job()[0], 130)
+        self.assertTrue(self.state()['open'])
+        self.assertEqual(self.run_job()[0], 2)
+        self.assertEqual(self.cli('muse', 'check')[:2], (0, 'PONG\n'))
+        self.assertEqual(self.app.actions.count(('press', 'Send')), 1)
+
+    def test_manual_draft_requires_neither_muse_nor_configuration(self):
+        (self.home / 'config.json').unlink()
+        with mock.patch.object(muse, 'open_window', side_effect=AssertionError):
+            code, out, err = self.cli('muse', 'draft', '--prompt-file', str(self.prompt))
+        self.assertEqual(code, 0)
+        self.assertIn('Report only.', out)
+        self.assertIn('Say PONG.', out)
+        self.assertIn('Nothing sent', err)
+        self.assertEqual(list(self.home.iterdir()), [])
+
+    def test_invalid_state_stays_intact_and_blocks_all_writers(self):
+        path = muse.state_path({'_role': 'muse'})
+        path.write_text('[]')
+        for args in [('muse', 'check'), ('muse', 'doctor'), ('muse', 'drop')]:
+            result = self.cli(*args)
+            self.assertEqual(result[0], 2)
+            self.assertIn('File left intact', result[2])
+        self.assertEqual(self.run_job()[0], 2)
+        self.assertEqual(self.app.actions, [])
+        self.assertEqual(path.read_text(), '[]')
 
     def test_a_draft_in_the_box_means_nothing_sent(self):
         self.app.draft = 'mine'
