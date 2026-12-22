@@ -534,7 +534,11 @@ def command(args):
     if args.action == 'instructions':
         print(instructions(cfg))
         return 0
-    db = database()
+    with contextlib.closing(database()) as db:
+        return operate(args, cfg, db)
+
+
+def operate(args, cfg, db):
     if args.action == 'status':
         heartbeat = directory() / 'heartbeat.json'
         print(json.dumps({'configuration': cfg,
@@ -542,7 +546,6 @@ def command(args):
                           'jobs': [dict(r) for r in db.execute('SELECT bot,id,status FROM jobs ORDER BY created DESC LIMIT 20')],
                           'sessions': [dict(r) for r in db.execute('SELECT * FROM conversations ORDER BY rowid DESC LIMIT 20')],
                           'outbox': [dict(r) for r in db.execute("SELECT message_id,status,error FROM outbox WHERE status!='sent'")]}, indent=2))
-        db.close()
         return 0
     with lock():
         recover(db)
@@ -593,7 +596,6 @@ def command(args):
             signal.signal(signal.SIGTERM, previous)
             if not last_error or stopped:
                 write_json(directory() / 'heartbeat.json', {'pid': os.getpid(), 'state': 'stopped', 'at': time.time()})
-            db.close()
     return 0
 
 

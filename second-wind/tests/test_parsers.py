@@ -544,8 +544,15 @@ class ProviderKeyTests(unittest.TestCase):
 
 class ReaderIsolation(unittest.TestCase):
     def test_pty_cannot_see_parent_state_or_start_another_refresh(self):
+        # Run the real PTY in a clean, single-threaded process as the CLI does.
+        # Other tests can leave framework threads in the discovery process.
+        import subprocess
+        done = subprocess.run([sys.executable, __file__, "ReaderIsolation.exercise"],
+                              capture_output=True, text=True, timeout=10)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def exercise(self):
         import time
-        import sys
         screen = ptyreader.Screen([sys.executable, "-c",
                  "import os; print(os.environ['SECOND_WIND_CHILD'],os.environ['SW_HOME'],flush=True)"])
         try:

@@ -1,4 +1,5 @@
 """Real CLI/HTTP boundary with synthetic clients; no external subscriptions."""
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -11,7 +12,7 @@ from unittest import mock
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).parent))  # so the file also runs by itself
-from test_grokbot import GrokBotTests
+import test_grokbot
 
 SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
 sys.path.insert(0, str(SCRIPTS))
@@ -20,11 +21,11 @@ import second_wind as sw
 
 
 class BridgeTests(unittest.TestCase):
-    setUpBase = GrokBotTests.setUp
-    stop_server = GrokBotTests.stop_server
-    write_config = GrokBotTests.write_config
-    reply = GrokBotTests.reply
-    cli = GrokBotTests.cli
+    setUpBase = test_grokbot.GrokBotTests.setUp
+    stop_server = test_grokbot.GrokBotTests.stop_server
+    write_config = test_grokbot.GrokBotTests.write_config
+    reply = test_grokbot.GrokBotTests.reply
+    cli = test_grokbot.GrokBotTests.cli
 
     def setUp(self):
         self.setUpBase()
@@ -81,7 +82,7 @@ else:
         return proc
 
     def rows(self, table):
-        with sqlite3.connect(self.home / 'bridge/state.sqlite3') as db:
+        with contextlib.closing(sqlite3.connect(self.home / 'bridge/state.sqlite3')) as db, db:
             db.row_factory = sqlite3.Row
             return [dict(r) for r in db.execute('SELECT * FROM ' + table)]
 
@@ -205,7 +206,7 @@ else:
     def test_crashed_job_not_replayed(self):
         self.request()
         self.poll()
-        with sqlite3.connect(self.home / 'bridge/state.sqlite3') as db:
+        with contextlib.closing(sqlite3.connect(self.home / 'bridge/state.sqlite3')) as db, db:
             db.execute("UPDATE jobs SET status='running'")
             db.execute("UPDATE conversations SET status='running'")
         self.poll()
@@ -241,7 +242,7 @@ else:
 
     def test_historical_requests_not_replayed(self):
         self.request()
-        with sqlite3.connect(self.home / 'bridge/state.sqlite3') as db:
+        with contextlib.closing(sqlite3.connect(self.home / 'bridge/state.sqlite3')) as db, db:
             db.execute('DELETE FROM cursors')
         self.poll()
         self.assertEqual(self.rows('jobs'), [])
@@ -379,7 +380,3 @@ else:
         key_file = self.home / 'bridge/service-key'
         self.assertEqual(key_file.stat().st_mode & 0o777, 0o600)
         self.assertEqual(key_file.read_text(), self.env['TEST_BOT_KEY'])
-
-
-# The imported fixture class must not be collected again by unittest discovery.
-del GrokBotTests
