@@ -188,7 +188,7 @@ def run(args, config, profile):
             record.touch(mode=0o600, exist_ok=False)
             path = record
             state = {"tag": tag, "title": "", "main": bool(args.main_chat), "seen": 0,
-                     "workspace": str(workspace), "mode": mode, "unread": [], "open": False}
+                     "workspace": str(workspace), "mode": mode, "unread": [], "open": False, "confirmed": False}
             window = open_window(profile)
             window.deadline = window.clock() + timeout
 
@@ -202,7 +202,7 @@ def run(args, config, profile):
 
             window.send(prompt, tag, main=state["main"], sending=sending)
             phase = "after"
-            state.update(title=window.title, saw_busy=window.saw_busy)
+            state.update(title=window.title, saw_busy=window.saw_busy, confirmed=True)
             sw.save_grokbot_state(spot, state)
 
             def checkpoint(fresh):
@@ -272,7 +272,9 @@ def run(args, config, profile):
                 print(diagnostics.rstrip(), file=sys.stderr)
         except (Exception, KeyboardInterrupt) as exc:
             print(str(exc), file=sys.stderr)
-            if phase != "before":
+            if phase == "sending":
+                code, delivery = 124, "Delivery uncertain. Collect with check. Never resend.\n"
+            elif phase == "after":
                 code, delivery = 124, "Delivered. Collect with check; never resend.\n"
         print(delivery, file=sys.stderr, end="")
         return code
@@ -307,6 +309,7 @@ def check(args):
             window = open_window(profile)
             window.saw_busy = bool(state.get("saw_busy"))
             window.open_job(state["title"], state["tag"], main=state.get("main", False))
+            state["confirmed"] = True
             seen = state["seen"]
 
             def checkpoint(fresh):
@@ -327,13 +330,16 @@ def check(args):
         except Exception as exc:
             diagnostics = str(exc) + "\n"
         signals.hold()
-        output = "\n\n".join(state["unread"])
+        # The saved replies belong to the earlier assistant. If the identity
+        # or chat cannot be verified, leave them private and recoverable.
+        output = "\n\n".join(state["unread"]) if outcome != "error" and not interrupted else ""
+        previous = ("the earlier message was delivered" if state.get("confirmed") else "delivery still unconfirmed")
         if interrupted:
-            code, delivery = 130, "the earlier message was delivered; check again; never resend\n"
+            code, delivery = 130, previous + ". Check again. Never resend.\n"
         elif outcome == "settled":
             code, delivery = 0, "" if output else "no new replies; the assistant is idle\n"
         elif outcome == "error":
-            code, delivery = 124, "the earlier message was delivered; check again; never resend\n"
+            code, delivery = 124, previous + ". Check again. Never resend.\n"
         elif outcome == "waiting":
             code, delivery = 124, ("more may follow; check again; never resend\n" if output else
                                    "still working, nothing new yet; check again later; never resend\n")
@@ -350,10 +356,11 @@ def check(args):
                 path = sw.exchange_path(config, profile["_role"], workspace)
                 finish(config, profile, path, workspace, state.get("mode", "review"),
                        "Collect replies to the last message; no message sent.", output, code, started,
-                       diagnostics, delivery, "complete" if outcome == "settled" else "pending")
+                       diagnostics, delivery, "complete" if outcome == "settled" else
+                       "pending" if state.get("confirmed") else "uncertain")
             elif diagnostics:
                 print(diagnostics.rstrip(), file=sys.stderr)
-            if not interrupted:
+            if not interrupted and outcome != "error":
                 mark_read(state)
                 if window:
                     state["saw_busy"] = window.saw_busy
@@ -362,7 +369,7 @@ def check(args):
                 sw.save_grokbot_state(spot, state)
         except (Exception, KeyboardInterrupt) as exc:
             print(str(exc), file=sys.stderr)
-            code, delivery = 124, "the earlier message was delivered; check again; never resend\n"
+            code, delivery = 124, previous + ". Check again. Never resend.\n"
         print(delivery, end="", file=sys.stderr if code else sys.stdout)
         return code
 
@@ -430,7 +437,9 @@ def _command(args):
         spot = state_path(profile)
         if spot.exists():
             state = read_state(spot)
-            state.update(open=False, unread=[])
+            if state["unread"]:
+                raise sw.WindError("collect unread replies with check before closing the local job")
+            state["open"] = False
             sw.save_grokbot_state(spot, state)
         print("the last job is closed here; anything the assistant says later stays in Muse")
         return 0

@@ -604,9 +604,29 @@ class RunnerTests(unittest.TestCase):
         self.app.press = interrupt
         self.assertEqual(self.run_job()[0], 130)
         self.assertTrue(self.state()['open'])
+        self.assertFalse(self.state()["confirmed"])
+        self.app.assistant = "Another assistant"
+        self.assertIn("still unconfirmed", self.cli("muse", "check")[2])
+        self.app.assistant = "Juniper"
         self.assertEqual(self.run_job()[0], 2)
         self.assertEqual(self.cli('muse', 'check')[:2], (0, 'PONG\n'))
         self.assertEqual(self.app.actions.count(('press', 'Send')), 1)
+
+    def test_a_different_assistant_and_drop_cannot_read_or_clear_a_saved_reply(self):
+        self.assertEqual(self.run_job("--detach")[0], 0)
+        path = next(self.home.glob("muse-*.json"))
+        state = dict(self.state(), unread=["private reply"])
+        path.write_text(json.dumps(state))
+        self.app.assistant = "Another assistant"
+        code, out, error = self.cli("muse", "check")
+        self.assertEqual(code, 124)
+        self.assertNotIn("private reply", out + error)
+        self.assertEqual(self.state(), state)
+        self.assertEqual(self.cli("muse", "drop")[0], 2)
+        self.assertEqual(self.state(), state)
+        self.app.assistant = "Juniper"
+        self.assertEqual(self.cli("muse", "check")[:2], (0, "PONG\n"))
+        self.assertEqual(self.state()["unread"], [])
 
     def test_manual_draft_requires_neither_muse_nor_configuration(self):
         (self.home / 'config.json').unlink()

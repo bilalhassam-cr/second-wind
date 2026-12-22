@@ -467,6 +467,11 @@ class GrokBotTests(unittest.TestCase):
         ledger = next((self.home / "log").glob("*.jsonl"))
         self.assertEqual(json.loads(ledger.read_text())["delivery"], "uncertain")
         self.assertIn("## Attempted prompt", next((self.home / "log").glob("*.md")).read_text())
+        self.failure = 503
+        result = self.cli("grokbot", "check", "--wait", "1")
+        self.assertEqual(result.returncode, 124)
+        self.assertIn("still unconfirmed", result.stderr)
+        self.assertNotIn("was delivered", result.stderr)
 
     def test_session_lookup_has_deadline(self):
         self.delay_session = 15

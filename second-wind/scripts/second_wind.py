@@ -1497,7 +1497,7 @@ def run_grokbot(args, config, profile):
             if not settled:
                 raise WindError("Grok Bot did not become idle")
             state = {"cursor": cursor, "session": {"id": client.scrub(session["id"])},
-                     "workspace": str(workspace), "mode": mode, "unread": []}
+                     "workspace": str(workspace), "mode": mode, "unread": [], "confirmed": False}
             settled = False
             if time.monotonic() >= deadline:
                 raise GrokBotNotIssued("Grok Bot deadline reached before request")
@@ -1510,6 +1510,7 @@ def run_grokbot(args, config, profile):
             if result.get("delivery") not in ("accepted_temporal", "duplicate"):
                 raise WindError("Grok Bot message was not accepted: " + str(result.get("delivery")))
             phase = "after"
+            state["confirmed"] = True
             def checkpoint(cursor, texts):
                 state.update(cursor=cursor, unread=[client.scrub(text) for text in texts],
                              started=bool(client.saw_busy or texts))
@@ -1635,14 +1636,16 @@ def check_grokbot(args):
         # A failed identity check must neither reveal nor consume a reply
         # checkpointed by the previously verified account.
         texts = "\n\n".join(state["unread"]) if state and phase not in ("error", "interrupted") else ""
+        previous = ("the earlier message was delivered" if state and state.get("confirmed")
+                    else "delivery still unconfirmed")
         outcomes = {
             "usage": (2, ""),
             "unconfirmed": (124, "no reply or active turn observed yet. Check again later. Never resend.\n"),
             "settled": (0, "" if texts else "no new replies; the bot is idle\n"),
             "waiting": (124, "more may follow; check again; never resend\n" if texts else
                         "still working, nothing new yet; check again later; never resend\n"),
-            "error": (124, "the earlier message was delivered; check again; never resend\n"),
-            "interrupted": (130, "the earlier message was delivered; check again; never resend\n"),
+            "error": (124, previous + "; check again; never resend\n"),
+            "interrupted": (130, previous + "; check again; never resend\n"),
             "interrupted-usage": (130, ""),
         }
         code, delivery = outcomes[phase]
@@ -1659,7 +1662,8 @@ def check_grokbot(args):
                                state.get("mode", "review") if state else "review",
                                "Collect replies after the saved cursor; no message sent.",
                                texts, code, started, diagnostics, bot, delivery=delivery,
-                               result="complete" if phase == "settled" else "pending")
+                               result="complete" if phase == "settled" else
+                               "pending" if state and state.get("confirmed") else "uncertain")
             elif diagnostics:
                 print(diagnostics.rstrip(), file=sys.stderr)
             if client and state and phase not in ("error", "interrupted"):
