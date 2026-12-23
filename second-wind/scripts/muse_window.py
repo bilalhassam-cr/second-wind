@@ -63,6 +63,17 @@ class Unrecognised(MuseError):
     """The window is showing something other than the chat."""
 
 
+class Redraw(Unrecognised):
+    """A control vanished mid-snapshot. Discard every reference from that read."""
+
+
+def _check_read(error):
+    if error == -25202:  # kAXErrorInvalidUIElement during navigation or streaming
+        raise Redraw(AX_READ_FAILURES[error])
+    if error in AX_READ_FAILURES:
+        raise Unrecognised(AX_READ_FAILURES[error])
+
+
 class Node:
     __slots__ = ("role", "sub", "desc", "title", "value", "url", "span", "children", "ref")
 
@@ -778,9 +789,7 @@ class Mac:
         if self.attributes:
             error = self.ax.AXUIElementCopyMultipleAttributeValues(
                 element, self.attributes, 0, ctypes.byref(out))
-            if error in AX_READ_FAILURES:
-                # Never retry an unresponsive or vanished control eight times.
-                raise Unrecognised(AX_READ_FAILURES[error])
+            _check_read(error)
             if out.value:
                 self.owned.append(out.value)
                 if not error and self.cf.CFArrayGetCount(out.value) == len(self.ATTRIBUTES):
@@ -801,8 +810,7 @@ class Mac:
         out = ctypes.c_void_p()
         self._remaining()
         error = self.ax.AXUIElementCopyAttributeValue(element, self._name(attribute), ctypes.byref(out))
-        if error in AX_READ_FAILURES:
-            raise Unrecognised(AX_READ_FAILURES[error])
+        _check_read(error)
         if error or not out.value:
             return None
         self.owned.append(out.value)
@@ -892,7 +900,10 @@ class Mac:
             if depth > 80 or count[0] > 20000:
                 raise Unrecognised("Muse's window is too large to verify safely. Show a shorter chat.")
             remaining = self._remaining()
-            if not element or self.ax.AXUIElementSetMessagingTimeout(element, remaining):
+            error = self.ax.AXUIElementSetMessagingTimeout(element, remaining) if element else None
+            if error == -25202:
+                raise Redraw("Muse could not verify a window control. Check the visible chat.")
+            if error != 0:
                 raise Unrecognised("Muse could not verify a window control. Check the visible chat.")
             raw_role, sub, desc, title, value, url, frame, array = self._values(element)
             self._remaining()
@@ -913,7 +924,17 @@ class Mac:
             return node
 
         try:
-            return read(self.app, 0)
+            # Muse may replace a whole subtree as a new side chat opens.
+            # Repeat only the read, never navigation, typing or Send. All
+            # attempts share the same time and node budgets.
+            for delay in (0.10, 0.20, None):
+                try:
+                    return read(self.app, 0)
+                except Redraw:
+                    self._release()
+                    if delay is None or self._remaining() <= delay:
+                        raise
+                    time.sleep(delay)
         finally:
             self.scan_end = None
 

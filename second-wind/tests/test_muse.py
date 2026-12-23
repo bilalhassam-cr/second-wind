@@ -340,11 +340,45 @@ class WindowReadBounds(unittest.TestCase):
 
     def test_invalid_or_suspended_elements_do_not_trigger_eight_more_reads(self):
         for error in (-25202, -25204, -25211):
-            self.driver.ax.AXUIElementCopyMultipleAttributeValues.return_value = error
-            with self.assertRaises(mw.Unrecognised):
+            batch = self.driver.ax.AXUIElementCopyMultipleAttributeValues
+            batch.reset_mock()
+            batch.return_value = error
+            with mock.patch.object(mw.time, "sleep"), self.assertRaises(mw.Unrecognised):
                 self.driver.tree()
+            self.assertEqual(batch.call_count, 3 if error == -25202 else 1)
             self.driver.ax.AXUIElementCopyAttributeValue.assert_not_called()
             self.assertIsNone(self.driver.scan_end)
+
+    def test_redraw_discards_partial_snapshot_and_rereads_only_the_window(self):
+        def attributes(element):
+            if not seen:
+                seen.append(self.driver.scan_end)
+                self.driver.owned.append(31)
+                mw._check_read(-25202)
+            self.assertEqual(self.driver.owned, [])
+            self.assertEqual(self.driver.scan_end, seen[0])
+            return ["AXApplication"] + [None] * 7
+
+        seen = []
+        self.driver.cf = mock.Mock()
+        self.driver._text = lambda s: s or ""
+        self.driver._values = attributes
+        with mock.patch.object(mw.time, "sleep") as pause:
+            self.assertEqual(self.driver.tree().role, "AXApplication")
+        self.driver.cf.CFRelease.assert_called_once_with(31)
+        self.driver.ax.AXUIElementPerformAction.assert_not_called()
+        self.driver.ax.AXUIElementSetAttributeValue.assert_not_called()
+        pause.assert_called_once_with(0.10)
+        self.assertIsNone(self.driver.scan_end)
+
+    def test_redraw_near_deadline_does_not_extend_the_read_budget(self):
+        batch = self.driver.ax.AXUIElementCopyMultipleAttributeValues
+        batch.return_value = -25202
+        with mock.patch.object(mw.time, "monotonic", side_effect=[0, 1, mw.AX_SNAPSHOT_SECONDS - 0.01]), \
+                mock.patch.object(mw.time, "sleep") as pause, self.assertRaises(mw.Redraw):
+            self.driver.tree()
+        pause.assert_not_called()
+        batch.assert_called_once()
 
     def test_snapshot_budget_also_applies_to_the_single_attribute_fallback(self):
         self.driver.ax.AXUIElementCopyMultipleAttributeValues.return_value = -25208
