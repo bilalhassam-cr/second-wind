@@ -2,6 +2,10 @@
 
 ## 2.0.1 · 23 December 2026
 
+* The Claude Code reader supports the folded **More models** list in
+  2.1.357. It checks the current keyboard action before expanding the list
+  and reports partial results when the picker changes. Reading the menu
+  keeps the selected model and uses no model request.
 * Muse recognises the assistant header in 18.2, retries incomplete screen
   reads without repeating actions and waits for restored drafts. A retry
   notice leaves the original request pending. A visible message does not

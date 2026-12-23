@@ -123,8 +123,11 @@ personal and business accounts on the same machine may have different lists.
 
 For one signed-in, pinned Claude profile, `models NAME --refresh` reads the
 native [model menu](https://code.claude.com/docs/en/model-config) in the
-reader folder. It never selects a model or answers a trust prompt. Labels that
-need a newer client appear separately. A partial menu may omit entries.
+reader folder. It never selects a model or answers a trust prompt. On clients
+with **More models**, it opens that row only when the picker explicitly says
+Enter expands it. A changed screen or an unfamiliar control can leave a
+partial list. Check the remaining choices in Claude Code. Labels that need
+a newer client appear separately.
 `--json` keeps the visible labels under `menu`. The `models` list and its
 `refreshed` flag describe exact IDs previously verified with actual requests.
 A previous CLI reply can coexist with a native picker update notice. Failed

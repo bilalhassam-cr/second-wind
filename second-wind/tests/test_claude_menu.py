@@ -42,6 +42,22 @@ assert read() == b"/model\r"
 panel = "\x1b[2J\x1b[HSelect model\r\n"
 if os.environ.get("FAKE_TRUST"):
     panel += "Quick safety check\r\n"
+if os.environ.get("FAKE_FOLD"):
+    items = ("1. Default (recommended) ✔  Opus 5.5\r\n"
+             "  2. Opus 5.6   PRIVATE\r\n"
+             "  3. Sonnet 5.6\r\n")
+    print(panel + "❯ " + items + "    ▸ More models\r\n"
+          "↑/↓ to navigate · enter to save · esc to cancel", flush=True)
+    assert read() == b"\x1b[A"
+    print(panel + items + "❯   ▸ More models\r\n"
+          "↑/↓ to navigate · enter to expand · esc to cancel", flush=True)
+    assert read() == b"\r"
+    print(panel + items + "❯   ▾ More models\r\n"
+          "  4. Haiku 4.5\r\n"
+          "  5. Opus 5    Update required\r\n"
+          "↑/↓ to navigate · enter to collapse · esc to cancel", flush=True)
+    read()
+    sys.exit(0)
 print(panel + "❯ 1. Default (recommended) ✔  Opus 5.5 · Example\r\n"
               "  2. Opus 5.5        Available\r\n"
               "  3. Route: Personal   PRIVATE\r\n… +2 models\r\n"
@@ -104,6 +120,17 @@ class Menu(unittest.TestCase):
         self.assertIn("trust", json.loads(cp.stdout)["errors"]["primary"])
         self.assertEqual((self.home / "keys").read_bytes(), b"/model\r")
 
+    def test_folding_picker_only_opens_the_more_models_row(self):
+        cp = self.run_menu(FAKE_FOLD="1")
+        self.assertEqual(cp.returncode, 0, cp.stderr + cp.stdout)
+        self.assertEqual((self.home / "keys").read_bytes(), b"/model\r\x1b[A\r")
+        row = json.loads(cp.stdout)["accounts"][0]
+        self.assertEqual(row["menu"]["listed"], ["Opus 5.6", "Sonnet 5.6", "Haiku 4.5"])
+        self.assertEqual(row["menu"]["default"], "Opus 5.5")
+        self.assertEqual(row["menu"]["requires_update"], ["Opus 5"])
+        self.assertFalse(row["menu"]["partial"])
+        self.assertFalse((self.home / "models-primary.json").exists())
+
     def test_mismatch_stops_before_opening_the_picker(self):
         cp = self.run_menu(FAKE_EMAIL="other@example.com")
         self.assertEqual(cp.returncode, 1, cp.stderr + cp.stdout)
@@ -123,6 +150,83 @@ class Menu(unittest.TestCase):
         self.assertEqual(result["listed"], ["Opus 5.5"])
         self.assertEqual(result["requires_update"], ["Sonnet 5.6"])
         self.assertEqual(reader.parse_menu(["2. Opus 5.5"])["listed"], [])
+
+
+class Disclosure(unittest.TestCase):
+    first = ("Select model\n❯ 1. Default (recommended) ✔  Opus 5.6\n"
+             "  2. Opus 5.6\n  ▸ More models\n"
+             "↑/↓ to navigate · s to use this session only · enter to save · esc to cancel")
+    focus = ("Select model\n  1. Default (recommended) ✔  Opus 5.6\n"
+             "  2. Opus 5.6\n❯   ▸ More models\n"
+             "↑/↓ to navigate · enter to expand · esc to cancel")
+
+    def read(self, *pages):
+        class Screen:
+            closed = False
+
+            def __init__(self):
+                self.chunks = []
+                self.updates = iter(pages)
+
+            def pump(self, seconds):
+                page = next(self.updates, "closed")
+                if page == "closed":
+                    self.closed = True
+                elif page is not None:
+                    self.chunks.append(page)
+                    self.display = (page, True)
+
+        self.keys = []
+        return reader.menu_frames(Screen(), lambda seconds: seconds, self.keys.append)
+
+    def test_focused_model_is_never_chosen(self):
+        picked = self.first.replace("❯ 1.", "  1.").replace("  2.", "❯ 2.")
+        status, menu = self.read(picked)
+        self.assertEqual(status, "menu")
+        self.assertTrue(menu["partial"])
+        self.assertEqual(self.keys, [])
+
+    def test_ambiguous_actions_are_never_confirmed(self):
+        for page in (self.focus.replace("expand", "save"),
+                     self.focus.replace("expand", "confirm"),
+                     self.focus.replace("  2.", "❯ 2."),
+                     self.focus.replace("2.", "3."),
+                     self.focus.replace("  2.", "Allow this action?\n  2."),
+                     self.focus + "\nConfirm account change",
+                     self.focus.replace("  2.", "  2. PRIVATE Enter to continue ")):
+            with self.subTest(page=page):
+                status, menu = self.read(self.first, page, None)
+                self.assertEqual(status, "menu")
+                self.assertTrue(menu["partial"])
+                self.assertEqual(self.keys, [b"\x1b[A"])
+
+    def test_redraw_or_closure_during_quiet_period_stops_input(self):
+        for next_page in (self.first, self.focus, "closed"):
+            with self.subTest(next_page=next_page):
+                _, menu = self.read(self.first, self.focus, next_page)
+                self.assertTrue(menu["partial"])
+                self.assertEqual(self.keys, [b"\x1b[A"])
+
+    def test_expansion_needs_new_rows_and_never_repeats_the_key(self):
+        fake = self.focus.replace("▸", "▾").replace("expand", "collapse")
+        for page in (fake, self.focus, "Select model\n  3. Haiku 4.5\nEsc to cancel"):
+            _, menu = self.read(self.first, self.focus, None, page)
+            self.assertTrue(menu["partial"])
+            self.assertEqual(menu["listed"], ["Opus 5.6"])
+            self.assertEqual(self.keys, [b"\x1b[A", b"\r"])
+
+    def test_sign_in_and_trust_prompts_stop_navigation(self):
+        for message, outcome in (("Quick safety check", "trust"), ("Please sign in", "login")):
+            self.assertEqual(self.read(self.first, self.focus + "\n" + message), (outcome, {}))
+            self.assertEqual(self.keys, [b"\x1b[A"])
+            self.assertEqual(self.read(self.first, self.focus, message), (outcome, {}))
+            self.assertEqual(self.keys, [b"\x1b[A"])
+
+    def test_command_search_and_quoted_headings_are_not_pickers(self):
+        for text in ("Select model to change", "Help: Select model", "Select model\nSelect model"):
+            page = self.focus.replace("Select model", text)
+            self.assertEqual(reader.parse_menu([page])["listed"], [])
+            self.assertFalse(reader.disclosure_selected(page))
 
 
 if __name__ == "__main__":

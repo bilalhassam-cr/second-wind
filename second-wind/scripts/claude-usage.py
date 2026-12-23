@@ -258,19 +258,70 @@ def no_sign_in_message(dirs):
 # labels. Descriptions and custom rows may contain private account details.
 MODEL_LABEL = r"(?:Opus|Sonnet|Haiku|Fable) \d{1,3}(?:\.\d{1,3})?"
 MODEL_ROW = re.compile(r"^\s*(?P<cursor>[❯>]?)\s*(?P<index>\d{1,3})\.\s+(?P<row>.+)$")
+MODEL_HEADING = re.compile(r"(?m)^[ \t]*Select model[ \t]*$")
+CANCEL_HINT = re.compile(r"\besc to cancel\b", re.I)
+MORE_MODELS = re.compile(r"(?m)^[ \t]*(?:[❯>][ \t]*)?▸[ \t]+More models[ \t]*$")
+
+
+def model_panel(frame):
+    """Keep only the numbered picker, excluding search suggestions and notices."""
+    parts = MODEL_HEADING.split(frame)
+    if len(parts) != 2:
+        return ""
+    panel = parts[1]
+    cancel = CANCEL_HINT.search(panel)
+    return panel[:cancel.start()] if cancel else ""
+
+
+def option_count(panel):
+    return sum(1 for line in panel.splitlines() if MODEL_ROW.match(line))
+
+
+def dialog(text):
+    for name, pattern in (("trust", TRUST), ("login", LOGIN)):
+        if re.search(pattern, text, re.I):
+            return name
+    return None
+
+
+def disclosure_selected(frame, expanded=False):
+    """Enter normally saves a preference. Recognise just the disclosure row."""
+    parts = MODEL_HEADING.split(frame)
+    if len(parts) != 2:
+        return False
+    rows = [" ".join(line.split()) for line in parts[1].splitlines() if line.strip()]
+    arrow, action = ("▾", "collapse") if expanded else ("▸", "expand")
+    selected = [line for line in rows if line.startswith(("❯", ">"))]
+    if not rows or selected != ["❯ " + arrow + " More models"]:
+        return False
+    if rows[-1] != "↑/↓ to navigate · enter to " + action + " · esc to cancel":
+        return False
+    # Refuse a second prompt, an overlay or a truncated list. Only the
+    # native heading, numbered options and help lines belong on this page.
+    options = []
+    for line in rows[:-1]:
+        if line in selected or line.startswith(("Your pick is the default ", "Use /fast to ")):
+            continue
+        match = MODEL_ROW.fullmatch(line)
+        if not match or "enter to" in line.lower():
+            return False
+        options.append(match)
+    return bool(len(options) >= 2 and options[0].group("row").startswith("Default (recommended)")
+                and all(int(m.group("index")) == i for i, m in enumerate(options, 1)))
 
 
 def parse_menu(frames):
     """Extract only native labels from rendered /model pages."""
     rows, updates, indices = {}, set(), set()
     default = None
-    more = False
+    more = folded = False
     for frame in frames:
-        _, header, panel = frame.rpartition("Select model")
-        if not header or "Esc to cancel" not in panel:
+        panel = model_panel(frame)
+        if not panel:
             continue
+        folded = bool(MORE_MODELS.search(panel))
         more = more or bool(re.search(r"\+\d+\s+models?", panel))
-        for line in panel.split("Esc to cancel", 1)[0].splitlines():
+        for line in panel.splitlines():
             entry = MODEL_ROW.match(line)
             if not entry:
                 continue
@@ -292,34 +343,63 @@ def parse_menu(frames):
     return {"listed": [v for v in labels if v not in updates],
             "requires_update": [v for v in labels if v in updates],
             "default": default if default not in updates else None,
-            "partial": (bool(indices) and len(indices) < max(indices))
+            "partial": folded or (bool(indices) and len(indices) < max(indices))
                        or (more and len(frames) < 2)}
 
 
 def menu_frames(screen, left, type_when_clear):
-    """Observe /model. Move up from the first row once to see update
-    notices at the bottom. Never confirm, choose or persist a model."""
+    """Read /model, including older pages and the 2.1.357 disclosure row.
+    An unrecognised layout yields a partial list. Never select a model."""
     frames = []
+    folded = requested = False
     while not screen.closed:
         chance = left(0.15)
         if chance is None:
             break
         screen.pump(chance)
         shown = screen.display[0]
-        for name, pattern in (("trust", TRUST), ("login", LOGIN)):
-            if re.search(pattern, shown, re.I):
-                return name, {}
-        panel = shown.rpartition("Select model")[2]
-        if not panel or "Esc to cancel" not in panel:
+        blocked = dialog(shown)
+        if blocked:
+            return blocked, {}
+        panel = model_panel(shown)
+        if not panel:
             continue
         if not frames:
             frames.append(shown)
+            folded = bool(MORE_MODELS.search(panel))
             if not (re.search(r"(?m)^\s*[❯>]\s*1\.", panel)
-                    and re.search(r"\+\d+\s+models?", panel)):
+                    and (folded or re.search(r"\+\d+\s+models?", panel))):
                 break
             stop = type_when_clear(b"\x1b[A")
             if stop:
                 return stop, {}
+        elif folded:
+            if shown == frames[0]:
+                continue
+            if requested:
+                if disclosure_selected(shown, expanded=True):
+                    if option_count(panel) > option_count(model_panel(frames[0])):
+                        frames.append(shown)
+                    break
+                continue
+            if not disclosure_selected(shown):
+                break
+            # This is the only row where Enter can be used. Require a quiet,
+            # unchanged screen, then check for a new dialog before the key.
+            quiet = left(0.25)
+            if not quiet or quiet < 0.25:
+                break
+            count = len(screen.chunks)
+            screen.pump(quiet)
+            blocked = dialog(screen.display[0])
+            if blocked:
+                return blocked, {}
+            if screen.closed or len(screen.chunks) != count or screen.display[0] != shown:
+                break
+            stop = type_when_clear(b"\r")
+            if stop:
+                return stop, {}
+            requested = True
         elif shown != frames[0] and re.search(r"(?m)^\s*[❯>]\s*(?!1\.)\d+\.", panel):
             frames.append(shown)
             break
@@ -359,10 +439,9 @@ def read_screen(config_dir, cwd, budget, menu=False):
         when it refuses. A client can paint its composer before it paints a
         trust modal, so being ready once is not enough: the screen is checked
         again before every keystroke."""
-        text = screen.text
-        for name, pattern in (("trust", TRUST), ("login", LOGIN)):
-            if re.search(pattern, text, re.I):
-                return name
+        blocked = dialog(screen.text) or (menu and dialog(screen.display[0]))
+        if blocked:
+            return blocked
         screen.send(keys)
         return None
 
@@ -379,6 +458,17 @@ def read_screen(config_dir, cwd, budget, menu=False):
             return seen, screen.text
         if seen is None:
             return "no panel", screen.text
+        if menu:
+            # Some versions paint a prompt before handling slash commands.
+            # Let startup finish so /model does not land in command search.
+            chance = left(2.5)
+            if not chance or not screen.wait_for(present=[PROMPT], quiet=0.2, timeout=chance):
+                return "no panel", {}
+            blocked = dialog(screen.display[0]) or dialog(screen.text)
+            if blocked:
+                return blocked, {}
+            if screen.closed or not re.search(PROMPT, screen.display[0], re.I):
+                return "no panel", {}
         stop = type_when_clear(b"/model\r" if menu else b"/usage\r")
         if stop:
             return stop, screen.text
