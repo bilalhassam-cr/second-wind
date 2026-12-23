@@ -98,7 +98,7 @@ class DesktopDoctor(unittest.TestCase):
             mac.assert_called_once_with("com.anysphere.sand")
             self.assertEqual(backend.method_calls, [
                 mock.call.prepare(launch=False), mock.call.enable_electron_tree(),
-                mock.call.tree(skip_contents=("AXApplicationLog",))])
+                mock.call.tree(skip_contents=("AXApplicationLog", "AXLandmarkComplementary"))])
         self.assertIn("LIMIT", output.getvalue())
         self.assertNotIn("Private", output.getvalue())
 

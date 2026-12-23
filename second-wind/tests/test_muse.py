@@ -403,6 +403,49 @@ class WindowTests(unittest.TestCase):
         self.app = FakeApp()
         self.window = window(self.app)
 
+    def test_macos_window_sharing_indicator_is_not_a_chat_dialog(self):
+        app = mw.tree_from_text(FIXTURE.read_text())
+        indicator = node("AXWindow", sub="AXDialog", title="Window",
+                         children=[node("AXButton", title="WindowSharingSessionButton")])
+        app.children.insert(0, indicator)
+        self.assertTrue(mw.read_screen(app).ok)
+        indicator.children[0].title = "Allow"
+        self.assertFalse(mw.read_screen(app).ok)
+        indicator.children[0].title = "WindowSharingSessionButton"
+        indicator.children.append(node("AXButton", title="Cancel"))
+        self.assertFalse(mw.read_screen(app).ok)
+        indicator.children.pop()
+        app.children.remove(indicator)
+        app.children[0].children.append(indicator)
+        self.assertFalse(mw.read_screen(app).ok)
+
+    def test_late_draft_restore_is_preserved_before_typing(self):
+        tree = self.app.tree
+        snapshots = []
+        def loading():
+            if self.app.current == 2:
+                snapshots.append(True)
+                if len(snapshots) == 2:
+                    self.app.draft = 'An earlier task'
+            return tree()
+        self.app.tree = loading
+        with self.assertRaisesRegex(mw.NotSent, 'restored an unsent draft'):
+            self.window.send('[second-wind aa] x', 'second-wind aa')
+        self.assertEqual(self.app.actions, [('press', 'New side chat')])
+        self.assertEqual(self.app.draft, 'An earlier task')
+
+    def test_main_chat_must_not_be_an_untitled_side_chat_after_navigation(self):
+        tree = self.app.tree
+        def still_side():
+            root = tree()
+            page = next(n for n in root.walk() if n.role == 'AXWebArea')
+            page.children.append(node('AXButton', title='Back to main chat'))
+            return root
+        self.app.tree = still_side
+        with self.assertRaises(mw.NotSent):
+            self.window.send('[second-wind aa] x', 'second-wind aa', main=True)
+        self.assertEqual(self.app.actions, [('press', 'Main chat')])
+
     def test_send_opens_a_side_chat_and_presses_send_only_once_the_text_is_in_the_box(self):
         marks = []
         self.window.send('[second-wind aa]\nhello', 'second-wind aa', sending=lambda: marks.append(list(self.app.actions)))

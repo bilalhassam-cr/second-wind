@@ -10,10 +10,11 @@ from __future__ import annotations
 import re
 import time
 
-from muse_window import DIALOGS, Mac, MuseError
+from muse_window import Mac, MuseError, blocking_dialog
 
 
 BUNDLE = "com.anysphere.sand"
+SKIP = ("AXApplicationLog", "AXLandmarkComplementary")
 RESET = re.compile(
     r"^Resets ((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), "
     r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) "
@@ -27,40 +28,44 @@ def _only(nodes):
 
 def inspect_chat(root, expected):
     """Name only fixed UI states and a strictly parsed reset time."""
-    closed = ("BLOCKED", "Show one Grok Bot chat, close menus and dialogs, then check again.")
+    def missing(part):
+        return "BLOCKED", "Show one Grok Bot chat. Could not verify " + part + "."
+
     nodes = list(root.walk())
-    if any(n.role in ("AXSheet", "AXMenu", "AXMenuItem") or n.sub in DIALOGS for n in nodes):
-        return closed
+    if any(blocking_dialog(root, n) for n in nodes):
+        return "BLOCKED", "Close the dialog in Grok Bot and check again."
     web = _only([n for n in nodes if n.role == "AXWebArea"])
     if not web or web.label != "Grok Bot":
-        return closed
+        return missing("a single app window")
+    if any(n.role in ("AXMenu", "AXMenuItem") for n in web.walk()):
+        return "BLOCKED", "Close the menu in Grok Bot and check again."
     main = _only([n for n in web.walk() if n.sub == "AXLandmarkMain"])
     if not main:
-        return closed
+        return missing("the main chat")
     header = _only([n for n in main.children if n.sub == "AXSectionHeader"])
     if not header:
-        return closed
+        return missing("the chat header")
     heading = _only([n for n in header.walk() if n.role == "AXHeading"])
     if not heading or not expected or heading.label != expected or main.label != expected:
         return "BLOCKED", "The selected chat did not match the requested bot. Open it in Grok Bot."
     button = _only([n for n in heading.walk() if n.role == "AXButton"
                     and n.label == "View conversation details"])
     if not button or [n.value for n in button.walk() if n.role == "AXStaticText"] != [expected]:
-        return closed
+        return missing("the conversation details button")
     if not _only([n for n in main.walk() if n.sub == "AXApplicationLog"]):
-        return closed
+        return missing("the conversation log")
     form = _only([n for n in main.walk() if n.sub == "AXLandmarkForm"])
     if not form:
-        return closed
+        return missing("one composer")
     box = _only([n for n in main.walk() if n.role == "AXTextArea"])
     if not box or box not in form.walk() or box.label != "Prompt" or not any(
             n.role == "AXPopUpButton" and n.label == "Composer actions" for n in form.walk()):
-        return closed
+        return missing("the prompt and its controls")
     # Only an alert beside the composer counts. Ignore the transcript,
     # sidebar, draft, bot description and any text quoted in the chat.
     group = _only([n for n in main.children if form in n.walk()])
     if not group:
-        return closed
+        return missing("the composer area")
     alerts = [n for n in group.children if n.sub in ("AXApplicationStatus", "AXApplicationAlert")]
     draft = box.value not in ("", "\n")
     for alert in alerts:
@@ -89,10 +94,10 @@ def doctor(expected):
         if not backend.enable_electron_tree():
             print("BLOCKED  Grok Bot did not expose its accessibility controls.")
             return 3
-        root = backend.tree(skip_contents=("AXApplicationLog",))
+        root = backend.tree(skip_contents=SKIP)
         if not any(n.role == "AXWebArea" for n in root.walk()):
             time.sleep(0.4)
-            root = backend.tree(skip_contents=("AXApplicationLog",))
+            root = backend.tree(skip_contents=SKIP)
         state, detail = inspect_chat(root, expected)
     except MuseError as exc:
         print("BLOCKED  " + str(exc).replace("Muse", "Grok Bot"))

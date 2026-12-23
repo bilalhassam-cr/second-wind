@@ -305,6 +305,7 @@ class Screen:
         self.ok, self.reason = False, ""
         self.composer = self.send = self.new_side_chat = self.main_chat = None
         self.draft = self.chat = ""
+        self.side_marker = False
         self.busy = self.approval = False
         self.side_chats, self.messages, self.names = [], [], set()
 
@@ -349,12 +350,33 @@ def assistant_names(outside, composer):
     return set()
 
 
+def blocking_dialog(root, node):
+    """The macOS sharing indicator is a sibling of the window being viewed.
+
+    Identify only its exact single-control shell. It is never operated on.
+    All sheets, nested dialogs and unfamiliar controls remain blockers.
+    """
+    if node.role == "AXSheet":
+        return True
+    if node.sub not in DIALOGS:
+        return False
+    if (root.role == "AXApplication" and node in root.children and node.role == "AXWindow"
+            and node.sub == "AXDialog" and node.title == "Window" and not node.desc
+            and not node.value and len(node.children) == 1
+            and any(n.role == "AXWindow" and n.sub == "AXStandardWindow" for n in root.children)):
+        button = node.children[0]
+        if (button.role == "AXButton" and button.title == "WindowSharingSessionButton"
+                and not (button.desc or button.sub or button.value or button.children)):
+            return False
+    return True
+
+
 def read_screen(root):
     """Recognise the chat screen, or say why this is not it."""
     screen = Screen()
     nodes = list(root.walk())
     for node in nodes:
-        if node.role == "AXSheet" or node.sub in DIALOGS:
+        if blocking_dialog(root, node):
             screen.reason = "a dialog is open in Muse. Close it before continuing."
             return screen
     pages = [node for node in nodes if node.role == "AXWebArea"]
@@ -397,6 +419,7 @@ def read_screen(root):
     screen.draft = screen.composer.value
     label = screen.composer.label
     screen.chat = label[len("Message in "):] if label.startswith("Message in ") else ""
+    screen.side_marker = any(n.role == "AXButton" and n.label == "Back to main chat" for n in outside)
     buttons = [node for node in outside if node.role == "AXButton"]
     sends = [node for node in buttons if node.label == "Send"]
     screen.send = sends[0] if len(sends) == 1 else None
@@ -570,6 +593,27 @@ class Window:
             raise NotSent("there is an unsent draft in Muse's message box; send or clear it first")
         return screen
 
+    def empty_destination(self, main):
+        """Allow time for Muse to restore a saved draft after changing chats."""
+        previous, since = None, None
+
+        def settled(screen):
+            nonlocal previous, since
+            if screen.chat or (screen.side_marker if main else screen.messages):
+                previous, since = None, None
+                return False
+            if screen.draft:
+                raise NotSent("Muse restored an unsent draft in that chat. It was left untouched.")
+            self.safe_to_act(screen)
+            now = self.clock()
+            if previous != screen.messages or since is None:
+                previous, since = screen.messages, now
+                return False
+            return now - since >= 0.8
+
+        return self.wait(settled, 15, "the selected Muse chat did not settle with an empty message box",
+                         error=NotSent)
+
     def send(self, text, tag, main=False, sending=lambda: None):
         """Put text in the message box of a new side chat and send it.
 
@@ -586,26 +630,24 @@ class Window:
                 # An untitled side chat has the same composer label as
                 # Main chat. Explicitly select the unique navigation control.
                 self.press(screen.main_chat, "Main chat")
-                screen = self.wait(lambda s: not s.chat and not s.draft, 15, "the main chat did not open")
             else:
                 self.press(screen.new_side_chat, "New side chat")
-                screen = self.wait(lambda s: not s.messages and not s.draft and not s.chat, 15,
-                                   "the new side chat did not open")
-            self.safe_to_act(screen)
+            screen = self.empty_destination(main)
             history = screen.messages
+            side_marker = screen.side_marker
             self.before_action()
             self.backend.set_value(screen.composer, text)
             screen = self.wait(lambda s: _same(s.draft, text) and s.send is not None, 10,
                                "the message could not be verified. Check the draft in Muse.")
             self.safe_to_act(screen, draft=text)
-            if screen.chat or screen.messages != history:
+            if screen.chat or screen.side_marker != side_marker or screen.messages != history:
                 raise NotSent("the conversation changed before Send. Check the draft in Muse.")
             sending()
             # Saving the recovery record can take long enough for the draft,
             # assistant or active conversation to change. Discard stale AX refs.
             screen = self.screen()
             self.safe_to_act(screen, draft=text)
-            if screen.chat or screen.messages != history or screen.send is None:
+            if screen.chat or screen.side_marker != side_marker or screen.messages != history or screen.send is None:
                 raise NotSent("the conversation changed before Send. Check the draft in Muse.")
             self.before_action()
         except NotSent:
