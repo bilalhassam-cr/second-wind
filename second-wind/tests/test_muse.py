@@ -115,6 +115,9 @@ class FakeApp:
             if other['name']:
                 rows.append(node('AXButton', title=other['name'] + (' Unread updates 1m' if self.unread_note else ''),
                                  ref=index))
+        if getattr(self, 'loading', False):
+            rows = [node('AXPopUpButton', title='Side chat options'),
+                    node('AXGroup', sub='AXEmptyGroup', desc='Loading side chats')]
         drawn = []
         for who, text in chat['messages']:
             if who == 'user':
@@ -968,6 +971,24 @@ class RunnerTests(unittest.TestCase):
         self.assertFalse(json.loads(out)['accounts'][0].get('identity_verified'))
         self.assertNotIn('assistant matched', out)
         self.assertEqual(self.app.actions, [])
+
+    def test_a_cached_chat_with_a_loading_sidebar_is_never_ready(self):
+        self.app.loading = True
+        self.app.draft = 'Private content'
+        row, = json.loads(self.cli('status', 'muse', '--json')[1])['accounts']
+        self.assertEqual(row['delivery_status'], 'loading')
+        self.assertTrue(row['identity_verified'])
+        self.assertFalse(row['delivery_ready'])
+        self.assertNotIn('Private content', str(row))
+        self.assertIn('loading side chats', self.cli('muse', 'doctor')[1])
+        for destination in ('--main-chat', '--side-chat'):
+            self.assertEqual(self.run_job('--review', destination)[0], 2)
+        self.assertEqual(self.app.actions, [])
+        self.app.assistant = 'Other'
+        row, = json.loads(self.cli('status', 'muse', '--json')[1])['accounts']
+        self.assertFalse(row.get('identity_verified'))
+        self.app.loading, self.app.assistant, self.app.draft = False, 'Juniper', ''
+        self.assertEqual(self.cli('muse', 'doctor')[0], 0)
 
     def test_failed_side_chat_does_not_report_the_error_notice_as_the_reply(self):
         self.app.plan = ['busy', 'retry']

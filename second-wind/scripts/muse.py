@@ -39,6 +39,11 @@ def inspect_window(profile):
     window.backend.prepare(launch=False)
     screen = window.screen()
     if not screen.ok:
+        if screen.loading_chats:
+            if profile.get("assistant") and profile["assistant"] in screen.names:
+                raise sw.DeliveryBlocked("Muse assistant matched. " + screen.reason,
+                                         dict(status_of(profile), identity_verified=True), "loading")
+            raise muse_window.MuseError(screen.reason)
         # Labels on an unknown page can include filenames and personal text.
         raise muse_window.MuseError("show a single Muse chat and close any dialogs, then check again")
     try:

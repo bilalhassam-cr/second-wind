@@ -86,6 +86,11 @@ in Muse before checking again.
 * **A draft, busy chat or unknown screen** means you should inspect the app
   first. Second Wind checks the composer, assistant and conversation again
   immediately before pressing Send. It leaves unrelated drafts alone.
+* **Loading side chats** means Muse has not provided the navigation controls.
+  A cached name and earlier messages can still appear. Wait for both chat
+  buttons. If they stay missing, check the app connection and confirm
+  you can see the same assistant on the [official website](https://muse.ai/).
+  Do not open a new account or duplicate a pending message.
 * **Approval requested** means only you can allow or deny the action. Return
   to `muse check` afterwards. The bridge never answers an approval card.
 * **Timeout, interruption or no usable reply** means inspect the delivery

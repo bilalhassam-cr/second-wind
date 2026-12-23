@@ -5,7 +5,8 @@
 * Muse recognises the assistant header in 18.2, retries incomplete screen
   reads without repeating actions and waits for restored drafts. A retry
   notice leaves the original request pending. A visible message does not
-  establish that the assistant replied.
+  establish that the assistant replied. A sidebar stuck on Loading side
+  chats in Muse 20 reports the missing controls and blocks another send.
 * New Muse profiles still start in a side chat. A pinned assistant can use
   a [saved chat preference](second-wind/references/assistants.md#send-once-and-collect-later).
   Check the destination with `run --dry-run`. No automatic fallback sends

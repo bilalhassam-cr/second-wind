@@ -33,7 +33,7 @@ QUIET_SECONDS = 8
 KNOWN = CHROME | frozenset((
     "Muse", "Chat", "Search", "Settings", "Side chats", "New side chat", "Main chat", "Channels", "Chat thread",
     "Chat messages", "Message", "Send", "Stop", "Attach file", "Feed", "Ideas", "Goals", "Library",
-    "Create a space", "Side chat options", "Resize panel", "Invite", "Dictate a message", "Call your assistant",
+    "Create a space", "Side chat options", "Loading side chats", "Resize panel", "Invite", "Dictate a message", "Call your assistant",
     "Allow", "Allow for this task", "Always allow", "Deny", "Close panel"))
 # What the app adds after a chat's name in the side list.
 NOTES = re.compile(r"(?: Unread updates)?(?: \d+ ?[a-z]{1,3})?(?: More thread actions)?")
@@ -327,6 +327,7 @@ class Screen:
         self.busy = self.approval = False
         self.side_chats, self.messages, self.names = [], [], set()
         self.retry_tags = set()
+        self.loading_chats = False
 
     def row(self, name):
         """The side chat called name, in the side list."""
@@ -431,6 +432,16 @@ def read_screen(root):
                                         ("New side chat", screen.new_side_chat),
                                         ("Main chat", screen.main_chat)) if found is None]
     if missing:
+        if (log is not None and screen.composer is not None and nav is not None
+                and any(child.role == "AXGroup" and child.sub == "AXEmptyGroup"
+                        and child.label == "Loading side chats" for child in nav.children)):
+            # Muse 20 can display cached messages before it has a usable
+            # destination list. A cached identity alone never permits a send.
+            screen.loading_chats = True
+            screen.names = assistant_names(outside, screen.composer)
+            screen.reason = ("Muse is still loading side chats. Wait for the Main chat and New side chat "
+                             "controls. If they stay missing, check the app connection.")
+            return screen
         # Unknown labels, including dialog titles, can contain names and file paths.
         screen.reason = "Muse is not showing the chat (no " + ", no ".join(missing) + ")."
         return screen
