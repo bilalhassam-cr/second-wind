@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.0.4 · 23 December 2026
+
+* The Grok Bot desktop check recognises the weekly limit after an app
+  restart moves the notice inside a nested message panel. It ignores
+  quoted notices in chat and leaves drafts untouched.
+* Claude usage checks now wait for the prompt to settle and stop if a
+  trust or sign-in screen appears. The reader only uses arrow keys when
+  the settings tabs are visible. A slow start no longer suggests that
+  an existing account needs onboarding.
+* If the Muse app briefly stops answering a window read, `status` and
+  `muse doctor` can discard the partial result and read the window once
+  more within the original time limit. No launch, navigation, typing
+  or sending is repeated.
+
 ## 2.0.3 · 23 December 2026
 
 * Use `muse link` to find the last side chat in your browser. Second Wind

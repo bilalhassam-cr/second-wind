@@ -68,9 +68,15 @@ class Redraw(Unrecognised):
     """A control vanished mid-snapshot. Discard every reference from that read."""
 
 
+class InterruptedRead(Unrecognised):
+    """The app could not answer an Accessibility read in time."""
+
+
 def _check_read(error):
     if error == -25202:  # kAXErrorInvalidUIElement during navigation or streaming
         raise Redraw(AX_READ_FAILURES[error])
+    if error == -25204:  # kAXErrorCannotComplete
+        raise InterruptedRead(AX_READ_FAILURES[error])
     if error in AX_READ_FAILURES:
         raise Unrecognised(AX_READ_FAILURES[error])
 
@@ -541,8 +547,8 @@ class Window:
         if self.deadline is not None and self.clock() >= self.deadline:
             raise NotSent("the send deadline expired. Check the draft in Muse.")
 
-    def screen(self):
-        return read_screen(self.backend.tree())
+    def screen(self, **read_options):
+        return read_screen(self.backend.tree(**read_options))
 
     def wait(self, test, seconds, failure, error=MuseError):
         end = self.until(seconds)
@@ -1029,7 +1035,7 @@ class Mac:
         return self.ax.AXUIElementSetAttributeValue(
             self.app, self._name("AXManualAccessibility"), enabled) == 0
 
-    def tree(self, *, skip_contents=()):
+    def tree(self, *, skip_contents=(), retry_interrupted=False):
         if self.app is None:
             self.prepare()
         self._release()
@@ -1071,8 +1077,14 @@ class Mac:
             for delay in (0.10, 0.20, None):
                 try:
                     return read(self.app, 0)
-                except Redraw:
+                except (Redraw, InterruptedRead) as exc:
                     self._release()
+                    if isinstance(exc, InterruptedRead):
+                        # An idle status check may start over once. A handoff
+                        # must stop if the app does not answer.
+                        if not retry_interrupted:
+                            raise
+                        retry_interrupted = False
                     if delay is None or self._remaining() <= delay:
                         raise
                     time.sleep(delay)

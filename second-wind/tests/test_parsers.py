@@ -1419,6 +1419,44 @@ CLAUDE_FIGURES = (b"\x1b[44;3H\x1b[KCurrent session\x1b[45;50H23% used"
                   b"\x1b[49;50H35% used\x1b[50;3HResets Sep 7 at 2:59am (UTC)")
 
 
+class ClaudeUsageStartup(unittest.TestCase):
+    prompt = b"\x1b[H\x1b[2J> \x1b[7;1H? for shortcuts"
+    replace = b"\x1b[H\x1b[2J"
+
+    def test_a_prompt_replaced_by_a_dialog_gets_no_enter(self):
+        for text, expected in ((b"Quick safety check", "trust"), (b"Login: Expired", "login"),
+                               (b"Loading workspace", "no panel")):
+            with self.subTest(expected=expected):
+                screen = ScriptedScreen([self.prompt, self.replace + text])
+                outcome, _ = drive(claude, screen, "/tmp", "/tmp", 10)
+                self.assertEqual(screen.sent, [])
+                self.assertEqual(outcome, expected)
+
+    def test_a_composer_without_a_settings_panel_gets_no_arrow(self):
+        class NoPanel(ScriptedScreen):
+            def first_of(self, patterns, timeout=30):
+                return None if self.sent else super().first_of(patterns, timeout)
+
+        screen = NoPanel([self.prompt])
+        outcome, _ = drive(claude, screen, "/tmp", "/tmp", 10)
+        self.assertEqual(outcome, "no panel")
+        self.assertEqual(screen.sent, [b"/usage\r"])
+
+    def test_a_sign_in_request_during_loading_stops_navigation(self):
+        screen = ScriptedScreen([self.prompt], {b"/usage\r": [
+            CLAUDE_TABS, self.replace + b"Please sign in", CLAUDE_FIGURES]})
+        outcome, _ = drive(claude, screen, "/tmp", "/tmp", 10)
+        self.assertEqual(outcome, "login")
+        self.assertEqual(screen.sent, [b"/usage\r"])
+
+    def test_a_dialog_while_the_figures_settle_invalidates_them(self):
+        screen = ScriptedScreen([self.prompt], {b"/usage\r": [
+            CLAUDE_FIGURES, self.replace + b"Quick safety check"]})
+        outcome, _ = drive(claude, screen, "/tmp", "/tmp", 10)
+        self.assertEqual(outcome, "trust")
+        self.assertEqual(screen.sent, [b"/usage\r"])
+
+
 class ClientCannotReachItsServer(unittest.TestCase):
     """What the Claude, Grok and Cursor readers do when their client cannot
     reach its own server.

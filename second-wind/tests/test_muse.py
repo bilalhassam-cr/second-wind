@@ -85,7 +85,7 @@ class FakeApp:
             self.current = self.focused
 
     # the screen
-    def tree(self):
+    def tree(self, *, retry_interrupted=False):
         if self.closed:
             return node('AXApplication', title='Muse', children=[node('AXMenuBar')])
         if self.pending:
@@ -395,6 +395,50 @@ class WindowReadBounds(unittest.TestCase):
         self.driver.ax.AXUIElementSetAttributeValue.assert_not_called()
         pause.assert_called_once_with(0.10)
         self.assertIsNone(self.driver.scan_end)
+
+    def test_read_only_inspection_can_recover_one_interrupted_accessibility_read(self):
+        ends = []
+
+        def attributes(element):
+            ends.append(self.driver.scan_end)
+            if len(ends) == 1:
+                self.driver.owned.append(23)
+                mw._check_read(-25204)
+            self.assertEqual(self.driver.owned, [])
+            return ["AXApplication"] + [None] * 7
+
+        self.driver.cf = mock.Mock()
+        self.driver._text = lambda s: s or ""
+        self.driver._values = attributes
+        with mock.patch.object(mw.time, "sleep") as pause:
+            self.assertEqual(self.driver.tree(retry_interrupted=True).role, "AXApplication")
+        self.assertEqual(len(ends), 2)
+        self.assertEqual(ends[0], ends[1])
+        self.driver.cf.CFRelease.assert_called_once_with(23)
+        self.driver.ax.AXUIElementPerformAction.assert_not_called()
+        self.driver.ax.AXUIElementSetAttributeValue.assert_not_called()
+        pause.assert_called_once_with(0.10)
+        self.assertIsNone(self.driver.scan_end)
+
+    def test_inspection_stops_on_a_second_timeout_or_lost_permission(self):
+        batch = self.driver.ax.AXUIElementCopyMultipleAttributeValues
+        for error, expected in ((-25204, 2), (-25211, 1)):
+            with self.subTest(error=error):
+                batch.reset_mock()
+                batch.return_value = error
+                with mock.patch.object(mw.time, "sleep"), self.assertRaises(mw.Unrecognised):
+                    self.driver.tree(retry_interrupted=True)
+                self.assertEqual(batch.call_count, expected)
+                self.driver.ax.AXUIElementCopyAttributeValue.assert_not_called()
+
+    def test_interruption_near_deadline_does_not_restart_the_clock(self):
+        batch = self.driver.ax.AXUIElementCopyMultipleAttributeValues
+        batch.return_value = -25204
+        with mock.patch.object(mw.time, "monotonic", side_effect=[0, 1, mw.AX_SNAPSHOT_SECONDS - 0.01]), \
+                mock.patch.object(mw.time, "sleep") as pause, self.assertRaises(mw.InterruptedRead):
+            self.driver.tree(retry_interrupted=True)
+        pause.assert_not_called()
+        batch.assert_called_once()
 
     def test_redraw_near_deadline_does_not_extend_the_read_budget(self):
         batch = self.driver.ax.AXUIElementCopyMultipleAttributeValues
@@ -841,8 +885,8 @@ class RunnerTests(unittest.TestCase):
         self.page = self.thread + '?from=test#anchor'
         draw = self.app.tree
 
-        def with_url():
-            root = draw()
+        def with_url(**read_options):
+            root = draw(**read_options)
             page = next(n for n in root.walk() if n.role == 'AXWebArea')
             page.url = self.page if self.app.current else 'https://muse.ai/'
             return root
@@ -1253,6 +1297,22 @@ class RunnerTests(unittest.TestCase):
         self.assertIn('Draft protected', out)
         self.assertNotIn('private notes', out + err)
         self.assertEqual(self.app.actions, [])
+
+    def test_status_and_doctor_can_recheck_the_window_without_starting_or_typing(self):
+        with mock.patch.object(self.app, "tree", wraps=self.app.tree) as tree, \
+                mock.patch.object(self.app, "prepare", wraps=self.app.prepare) as prepare:
+            for args in (("status", "muse"), ("muse", "doctor")):
+                self.assertEqual(self.cli(*args)[0], 0)
+                tree.assert_called_with(retry_interrupted=True)
+                prepare.assert_called_with(launch=False)
+            self.assertEqual(tree.call_count, 2)
+        self.assertEqual(self.app.actions, [])
+
+    def test_a_handoff_does_not_opt_in_to_an_interrupted_read_retry(self):
+        with mock.patch.object(self.app, "tree", wraps=self.app.tree) as tree:
+            self.assertEqual(self.run_job("--review")[0], 0)
+            self.assertTrue(tree.called)
+            self.assertFalse(any(call.kwargs.get("retry_interrupted") for call in tree.call_args_list))
 
     def test_verified_assistant_with_draft_is_not_ready_for_delivery(self):
         self.app.draft = 'private notes'

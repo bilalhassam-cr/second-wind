@@ -68,6 +68,42 @@ class DesktopDoctor(unittest.TestCase):
         self.assertEqual(self.inspect()[0], "LIMIT")
         self.assertIn("Draft protected", self.inspect()[1])
 
+    def nested_composer(self, *notices):
+        # After a restart the log and composer can share an extra wrapper.
+        composer = node("AXGroup", "", *notices, node("AXGroup", "", self.form))
+        self.main.children[1:] = [node("AXGroup", "", node("AXGroup", "", self.log), composer)]
+        return composer
+
+    def test_nested_composer_reports_the_limit_and_protects_the_draft(self):
+        self.nested_composer(self.notice)
+        self.box.value = "My unsent text"
+        state, detail = self.inspect()
+        self.assertEqual(state, "LIMIT")
+        self.assertIn("Thu, Dec 24 at 11:47 PM", detail)
+        self.assertIn("Draft protected", detail)
+        self.assertNotIn("Private", detail)
+        self.assertNotIn(self.box.value, detail)
+
+    def test_nested_notice_does_not_use_the_log_sidebar_or_draft(self):
+        composer = self.nested_composer()
+        self.log.children.append(self.notice)
+        composer.children.append(node("AXGroup", "", self.notice))
+        self.form.children.append(self.notice)
+        self.assertEqual(self.inspect()[0], "VISIBLE")
+        self.box.value = self.notice.label
+        self.assertEqual(self.inspect()[0], "BLOCKED")
+
+    def test_an_unknown_notice_beside_the_nested_composer_blocks_the_check(self):
+        self.nested_composer(node("AXGroup", "Private action", sub="AXApplicationAlert"))
+        state, detail = self.inspect()
+        self.assertEqual(state, "BLOCKED")
+        self.assertNotIn("Private", detail)
+
+    def test_a_form_inside_an_unrecognised_region_is_never_ready(self):
+        composer = self.nested_composer(self.notice)
+        composer.sub = "AXLandmarkComplementary"
+        self.assertEqual(self.inspect()[0], "BLOCKED")
+
     def test_only_a_reset_button_inside_the_limit_banner_is_reported(self):
         self.group.children.append(self.notice)
         self.log.children.append(node("AXButton", "Use reset"))

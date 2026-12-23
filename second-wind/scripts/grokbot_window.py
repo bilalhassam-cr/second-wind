@@ -26,6 +26,23 @@ def _only(nodes):
     return nodes[0] if len(nodes) == 1 else None
 
 
+def _composer_alerts(main, form):
+    """Read notices beside the form or its wrappers, never chat or draft text."""
+    parents = {child: node for node in main.walk() for child in node.children}
+    group = parents.get(form)
+    if group is main:
+        return None
+    alerts = []
+    while group is not main:
+        # The app can put the log and the composer inside a shared container.
+        # Follow only the ancestor chain of the verified message box.
+        if not group or group.role != "AXGroup" or group.sub:
+            return None
+        alerts.extend(n for n in group.children if n.sub in ("AXApplicationStatus", "AXApplicationAlert"))
+        group = parents.get(group)
+    return alerts
+
+
 def inspect_chat(root, expected):
     """Name only fixed UI states and a strictly parsed reset time."""
     def missing(part):
@@ -61,12 +78,9 @@ def inspect_chat(root, expected):
     if not box or box not in form.walk() or box.label != "Prompt" or not any(
             n.role == "AXPopUpButton" and n.label == "Composer actions" for n in form.walk()):
         return missing("the prompt and its controls")
-    # Only an alert beside the composer counts. Ignore the transcript,
-    # sidebar, draft, bot description and any text quoted in the chat.
-    group = _only([n for n in main.children if form in n.walk()])
-    if not group:
+    alerts = _composer_alerts(main, form)
+    if alerts is None:
         return missing("the composer area")
-    alerts = [n for n in group.children if n.sub in ("AXApplicationStatus", "AXApplicationAlert")]
     draft = box.value not in ("", "\n")
     for alert in alerts:
         if alert.label == "Weekly usage limit reached":

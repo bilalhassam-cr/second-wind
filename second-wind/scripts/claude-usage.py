@@ -35,6 +35,7 @@ LOGIN = (r"Login:\s*Expired|/login\s+to|please\s+(?:sign|log)\s+in|"
          r"OAuth\s+token\s+(?:has\s+)?expired|credentials\s+(?:have\s+)?expired")
 USED = r"\d+%\s*used"
 RIGHT = b"\x1b[C"
+SETTINGS_TABS = r"\bStatus[ \t]+Config[ \t]+Usage\b"
 # The Usage tab's other states. It says it is loading, and when it cannot get
 # figures it says why on an "Error:" line, "Failed to load usage data" or
 # "Usage endpoint is rate limited. Please try again in a moment.", above an
@@ -439,7 +440,7 @@ def read_screen(config_dir, cwd, budget, menu=False):
         when it refuses. A client can paint its composer before it paints a
         trust modal, so being ready once is not enough: the screen is checked
         again before every keystroke."""
-        blocked = dialog(screen.text) or (menu and dialog(screen.display[0]))
+        blocked = dialog(screen.text) or dialog(screen.display[0])
         if blocked:
             return blocked
         screen.send(keys)
@@ -458,17 +459,16 @@ def read_screen(config_dir, cwd, budget, menu=False):
             return seen, screen.text
         if seen is None:
             return "no panel", screen.text
-        if menu:
-            # Some versions paint a prompt before handling slash commands.
-            # Let startup finish so /model does not land in command search.
-            chance = left(2.5)
-            if not chance or not screen.wait_for(present=[PROMPT], quiet=0.2, timeout=chance):
-                return "no panel", {}
-            blocked = dialog(screen.display[0]) or dialog(screen.text)
-            if blocked:
-                return blocked, {}
-            if screen.closed or not re.search(PROMPT, screen.display[0], re.I):
-                return "no panel", {}
+        # A first paint can precede a trust question or sign-in screen.
+        # Check the rendered prompt again before either command sends Enter.
+        chance = left(2.5)
+        settled = chance and screen.wait_for(present=[PROMPT], quiet=0.2, timeout=chance)
+        frame = screen.display[0]
+        blocked = dialog(frame) or dialog(screen.text)
+        if blocked:
+            return blocked, {} if menu else screen.text
+        if not settled or screen.closed or not re.search(PROMPT, frame, re.I):
+            return "no panel", {} if menu else screen.text
         stop = type_when_clear(b"/model\r" if menu else b"/usage\r")
         if stop:
             return stop, screen.text
@@ -478,26 +478,33 @@ def read_screen(config_dir, cwd, budget, menu=False):
         # five at most. Right moves along the tabs, and pressed while the
         # Usage tab was still loading it left for Config and Status, where the
         # figures never came.
-        answers = {"figures": USED, "unreachable": UNREACHABLE,
-                   "loading": LOADING}
+        answers = {"trust": TRUST, "login": LOGIN, "figures": USED, "unreachable": UNREACHABLE}
         for _ in range(5):
             chance = left(6)
             if chance is None:
                 return "budget: the usage figures", screen.text
-            seen = screen.first_of(answers, timeout=chance)
+            seen = screen.first_of(dict(answers, loading=LOADING), timeout=chance)
             if seen == "loading":
                 chance = left(30)
                 if chance is None:
                     return "budget: the usage figures", screen.text
-                seen = screen.first_of({"figures": USED,
-                                        "unreachable": UNREACHABLE},
-                                       timeout=chance)
+                seen = screen.first_of(answers, timeout=chance)
                 if seen is None:
                     return "budget: the usage figures", screen.text
-            if seen == "unreachable":
+            if seen in ("trust", "login", "unreachable"):
                 return seen, screen.text
             if seen == "figures":
                 break
+            # A slow start may leave us in the composer. Right there could
+            # accept a suggestion. Only navigate a visible settings tab bar.
+            frame = screen.display[0]
+            blocked = dialog(frame)
+            if blocked:
+                return blocked, screen.text
+            if screen.closed or not re.search(SETTINGS_TABS, frame):
+                return "no panel", screen.text
+            if not left(1):
+                return "budget: the usage figures", screen.text
             stop = type_when_clear(RIGHT)
             if stop:
                 return stop, screen.text
@@ -516,6 +523,9 @@ def read_screen(config_dir, cwd, budget, menu=False):
             screen.wait_for(present=[USED], quiet=1.0, timeout=chance)
             if screen.closed or not re.search(REFRESHING, screen.display[0]):
                 break
+        blocked = dialog(screen.display[0]) or dialog(screen.text)
+        if blocked:
+            return blocked, screen.text
         if re.search(STALE, screen.text, re.I) or \
                 re.search(UNREACHABLE, screen.text, re.I):
             return "stale", screen.text
@@ -651,9 +661,8 @@ def main():
                      "reading stands." % last_known(text))
         return 1
     if outcome == "no panel":
-        note(status, "FAILED: usage panel did not appear. A profile that has "
-                     "never been opened shows onboarding first, so run claude "
-                     "in it once by hand. Last of the screen: %s"
+        note(status, "FAILED: usage panel did not appear. Check /usage in this "
+                     "Claude profile once startup finishes. Last of the screen: %s"
              % tail(text))
         return 1
     if data["five_hour_pct"] is None or data["seven_day_pct"] is None:

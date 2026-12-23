@@ -115,11 +115,16 @@ Do not "simplify" these away; each cost real debugging time.
   fetch the tab drops the old figures and says only "Error: Usage endpoint is
   rate limited". Every failed form ends in an "r to retry" footer.
 - A client that cannot reach its server says so where the panel would be. Each
-  reader matches that wording and reports it, and the Claude reader presses
-  Right only while nothing of the Usage tab is on screen: Right from a tab
-  still loading moved it on to Config and Status.
+  reader matches that wording and reports it. Wait for the Claude prompt to
+  settle before sending a slash command. A late trust or sign-in dialog
+  must receive no keys. Press Right only when the settings tabs are visible
+  and the Usage panel has yet to appear. Moving away during loading loses
+  the reading.
 
 - Muse 18 can expose the assistant as a portrait rather than a button.
+  A read-only status check can discard a window snapshot after a transient
+  Accessibility timeout and try one more read within the same deadline.
+  A handoff must stop on that timeout. Do not retry a write or a send.
   Check the composer, side chat and approval state again before Send.
   Persist the turn tag first. A detached receipt confirms the prompt became
   visible. Only `muse check` collects its later reply. Never auto-resend.

@@ -38,7 +38,7 @@ def inspect_window(profile):
     """Read an existing chat only. Status must never start or reopen Muse."""
     window = open_window(profile)
     window.backend.prepare(launch=False)
-    screen = window.screen()
+    screen = window.screen(retry_interrupted=True)
     if not screen.ok:
         if screen.loading_chats:
             if profile.get("assistant") and profile["assistant"] in screen.names:
