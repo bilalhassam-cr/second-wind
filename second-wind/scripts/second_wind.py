@@ -1240,6 +1240,10 @@ class GrokBotTransient(WindError):
     """The server may have accepted a request whose response was lost."""
 
 
+class GrokBotRouteMissing(WindError):
+    """A saved conversation cannot be read through the legacy API."""
+
+
 class GrokBot:
     """The withdrawn client's conversation routes, one configured bot per call."""
 
@@ -1296,9 +1300,9 @@ class GrokBot:
         except urllib.error.HTTPError as exc:
             if route.endswith("/messages") and 400 <= exc.code < 500:
                 raise GrokBotRefused(str(exc.code)) from None
-            if exc.code == 404:
-                raise WindError("Grok Bot route returned 404. The legacy conversation route is unavailable. "
-                                "Use grokbot draft for a manual handoff in the app.") from None
+            if exc.code == 404 and route.startswith("/v0/grokbot/sessions"):
+                raise GrokBotRouteMissing("Grok Bot route returned 404. The legacy conversation route is unavailable. "
+                                          "Use grokbot draft for a manual handoff in the app.") from None
             if exc.code == 401:
                 raise WindError("Grok Bot key rejected (401 Invalid User API Key)") from None
             try:

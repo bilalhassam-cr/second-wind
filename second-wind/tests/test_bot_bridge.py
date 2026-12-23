@@ -2,6 +2,7 @@
 import contextlib
 import json
 import os
+import signal
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -90,6 +91,121 @@ else:
         p = self.home / 'invocations'
         return [json.loads(l) for l in p.read_text().splitlines()] if p.exists() else []
 
+    def direct(self, req, *args, expected=0):
+        text = req if isinstance(req, str) else bridge.MARKER + json.dumps(req)
+        proc = subprocess.run([sys.executable, str(test_grokbot.RUNNER), 'bridge', 'local', *args],
+                              env=self.env, input=text, capture_output=True, text=True, timeout=12)
+        self.assertEqual(proc.returncode, expected, proc.stderr)
+        self.assertNotIn(self.native_id, proc.stdout)
+        self.assertNotIn(str(self.root), proc.stdout)
+        self.assertNotIn('synthetic-secret-marker', proc.stdout + proc.stderr)
+        if expected == 2:
+            self.assertNotIn('Traceback', proc.stderr)
+            return proc.stderr
+        self.assertTrue(proc.stdout.startswith(bridge.RESULT))
+        return json.loads(proc.stdout[len(bridge.RESULT):])
+
+    def local_start(self, **changes):
+        return dict(dict(id='local1', action='start', session='meeting', account='worker',
+                         mode='review', workspace=str(self.root), prompt='Test only'), **changes)
+
+    def test_local_check_without_key_or_network(self):
+        self.env.pop('TEST_BOT_KEY')
+        self.calls.clear()
+        proc = self.cli('bridge', 'local', '--check')
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        data = json.loads(proc.stdout)
+        self.assertEqual(data, dict(ok=True, transport='local', mode='review', profiles=2, roots=1))
+        guide = self.cli('bridge', 'local', '--instructions')
+        self.assertEqual(guide.returncode, 0, guide.stderr)
+        self.assertIn('standard input', guide.stdout)
+        self.assertIn(bridge.MARKER, guide.stdout)
+        self.assertNotIn(str(self.root), guide.stdout)
+        self.assertNotIn('synthetic-secret-marker', guide.stdout)
+        self.assertEqual(self.calls, [])
+        self.assertFalse((self.home / 'bridge/local.sqlite3').exists())
+        self.assertEqual(self.invocations(), [])
+
+    def test_local_native_session_resume_repeat_status_and_close(self):
+        self.calls.clear()
+        self.env.pop('TEST_BOT_KEY')
+        before = [self.rows(t) for t in ('jobs', 'conversations', 'outbox', 'cursors')]
+        heartbeat = self.home / 'bridge/heartbeat.json'
+        heartbeat.write_text('unchanged')
+        req = self.local_start()
+        first = self.direct(req)
+        self.assertEqual((first['status'], first['reply'].strip(), first['cached']), ('completed', 'native reply', False))
+        self.assertEqual(self.direct(req), dict(first, cached=True))
+        self.assertIn('different', self.direct(dict(req, prompt='changed'), expected=2))
+        self.direct(dict(id='local2', action='send', session='meeting', prompt='Follow up'))
+        status = self.direct(dict(id='local3', action='status', session='meeting'))
+        self.assertEqual(status['session_status'], 'ready')
+        self.assertTrue(self.direct(dict(id='local4', action='close', session='meeting'))['closed'])
+        self.assertEqual(self.direct(dict(id='local5', action='status', session='meeting'))['session_status'], 'closed')
+        self.assertEqual(len(self.invocations()), 2)
+        self.assertIn('--resume', self.invocations()[1])
+        self.assertIn(self.native_id, self.invocations()[1])
+        self.assertEqual(self.calls, [])
+        self.assertEqual(before, [self.rows(t) for t in ('jobs', 'conversations', 'outbox', 'cursors')])
+        self.assertEqual(heartbeat.read_text(), 'unchanged')
+        with contextlib.closing(sqlite3.connect(self.home / 'bridge/local.sqlite3')) as db:
+            self.assertFalse(db.execute('SELECT 1 FROM outbox').fetchone())
+        self.assertEqual((self.home / 'bridge/local.sqlite3').stat().st_mode & 0o777, 0o600)
+
+    def test_local_codex_is_review_only_even_when_legacy_work_is_enabled(self):
+        self.direct(self.local_start(account='code'))
+        self.direct(dict(id='local2', action='send', session='meeting', prompt='Continue'))
+        calls = self.invocations()
+        self.assertEqual(len(calls), 2)
+        self.assertIn('read-only', calls[-1])
+        self.assertEqual(calls[-1][-3:], ['resume', self.native_id, '-'])
+        self.direct(self.local_start(account='code', id='work', session='other', mode='work'), expected=2)
+        self.assertEqual(len(self.invocations()), 2)
+
+    def test_local_refuses_out_of_scope_or_unframed_input(self):
+        self.calls.clear()
+        for invalid in (self.local_start(workspace='/'), self.local_start(mode='work'),
+                        self.local_start(account='outside'), self.local_start(unknown=True),
+                        dict(id='id', action='status'), dict(id='id', action='cancel', request_id='aa'),
+                        self.local_start(prompt='A' * 65536), self.local_start(session='../../other'),
+                        'hi', bridge.MARKER + '{'):
+            self.direct(invalid, expected=2)
+        self.direct(self.local_start(), '--bot', 'Different', expected=2)
+        self.assertEqual(self.invocations(), [])
+        self.assertEqual(self.calls, [])
+
+    def test_local_never_replays_failed_or_interrupted_job(self):
+        (self.home / 'fail').touch()
+        req = self.local_start()
+        self.assertEqual(self.direct(req, expected=4)['status'], 'failed')
+        (self.home / 'fail').unlink()
+        self.assertTrue(self.direct(req, expected=4)['cached'])
+        with contextlib.closing(sqlite3.connect(self.home / 'bridge/local.sqlite3')) as db, db:
+            db.execute("UPDATE jobs SET status='running', result=NULL")
+            db.execute("UPDATE conversations SET status='running'")
+        self.assertEqual(self.direct(req, expected=4)['status'], 'interrupted')
+        self.assertEqual(len(self.invocations()), 1)
+
+    def test_local_does_not_steal_network_jobs_or_resume_their_sessions(self):
+        old = self.request()
+        self.poll()
+        self.calls.clear()
+        self.assertIn('network job', self.direct(old, expected=2))
+        self.direct(dict(id='another', action='send', session='discussion', prompt='No'), expected=2)
+        self.assertEqual(len(self.invocations()), 1)
+        self.assertEqual(self.calls, [])
+
+    def test_local_rechecks_reduced_policy_before_followup_or_cached_reply(self):
+        first = self.local_start()
+        self.direct(first)
+        path = self.home / 'bridge/config.json'
+        cfg = json.loads(path.read_text())
+        cfg['accounts'] = ['code']
+        path.write_text(json.dumps(cfg))
+        self.direct(first, expected=2)
+        self.direct(dict(id='new', action='send', session='meeting', prompt='No'), expected=2)
+        self.assertEqual(len(self.invocations()), 1)
+
     def test_native_start_followup_and_idempotency(self):
         req = self.request()
         self.poll()
@@ -165,6 +281,41 @@ else:
         self.assertIn('bridge-route', [item['code'] for item in health['findings']])
         self.assertEqual(self.invocations(), [])
         self.assertEqual(self.messages, [])
+
+    @unittest.skipUnless(hasattr(signal, 'pause'), 'requires POSIX signals')
+    def test_missing_route_parks_existing_watcher_but_keeps_local_reviews_independent(self):
+        self.calls.clear()
+        self.route_failure = 404
+        before = self.rows('cursors')
+        watch = subprocess.Popen([sys.executable, str(SCRIPTS / 'second_wind.py'), 'bridge', 'watch'],
+                                 env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            path = self.home / 'bridge/heartbeat.json'
+            until = time.monotonic() + 6
+            while not path.exists() and time.monotonic() < until and watch.poll() is None:
+                time.sleep(0.05)
+            beat = json.loads(path.read_text())
+            self.assertEqual(beat['state'], 'route-paused')
+            self.assertIsNone(beat['retry_seconds'])
+            self.assertIn('404', beat['error'])
+            self.assertIsNone(watch.poll())
+            self.assertEqual(len(self.calls), 2)
+            self.assertTrue(all(m == 'GET' for m, *_ in self.calls))
+            self.assertEqual(self.invocations(), [])
+            self.assertEqual(self.direct(self.local_start())['status'], 'completed')
+            self.assertEqual(self.rows('cursors'), before)
+            self.assertEqual(len(self.calls), 2)
+            self.assertEqual(self.messages, [])
+            self.assertEqual(json.loads(path.read_text()), beat)
+            health = json.loads(self.cli('health', '--quick', '--json').stdout)
+            self.assertTrue(any(f['code'] == 'bridge-route' and 'local --check' in f['fix']
+                                for f in health['findings']))
+        finally:
+            if watch.poll() is None:
+                watch.terminate()
+            watch.communicate(timeout=6)
+        self.assertEqual(watch.returncode, 0)
+        self.assertEqual(json.loads(path.read_text())['state'], 'stopped')
 
     def test_policy_replacement_does_not_authorise_earlier_messages(self):
         self.request()

@@ -168,7 +168,11 @@ visible chat's name, draft and usage notice. Replace Assistant with the exact
 bot name. This check leaves the message log alone and needs no API key.
 The older conversation API is **experimental** and can return HTTP 404 even
 when the key is valid. `./wind grokbot doctor` checks a saved route without
-sending a message. Automatic replies and the reverse bridge depend on that route.
+sending a message. Automatic delivery depends on that route. If you already have
+a configured reverse bridge, `./wind bridge local --check` verifies the local
+policy without polling. A bot with desktop command access can request a
+[one-off review](second-wind/references/bot-bridge.md#use-a-direct-desktop-review)
+and receive its answer on standard output.
 
 For either assistant, provide the context it needs. **Check a pending or
 uncertain delivery before doing anything else. Never resend automatically.**

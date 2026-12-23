@@ -16,7 +16,9 @@ Set `SW` to your installed skill directory, for example
 2. Use `grokbot doctor --bot NAME` for the saved conversation. A key can pass
    identity verification while the chat route returns HTTP 404. **Stop automatic
    use on 404.** Keep the cursors and database. [Manual drafts](assistants.md#grok-bot)
-   remain available. A draft cannot supply the reverse connection.
+   remain available. A watcher running this version pauses on a missing
+   conversation route. Its status reads `route-paused` with no next retry.
+   The direct desktop command below works independently.
 3. Wait for active jobs to finish. Resolve outstanding deliveries before a
    policy change. Replacing policy can reseed a cursor. Never replay a request
    just because an acknowledgement is missing.
@@ -25,6 +27,39 @@ Set `SW` to your installed skill directory, for example
    to refresh that authorised worker. Recheck `bridge status`. A new worker
    backs off repeated errors and records its next retry interval. `bridge poll`
    can execute real work, so do not use it as a diagnostic.
+
+## Use a direct desktop review
+
+For an existing bridge policy, Grok Bot can use its
+[desktop command support](https://docs.grok.com/grok-bot/settings-and-notifications)
+to call Second Wind directly. The Mac must be online. Keep approval settings
+as they are. The caller must already be allowed to run the requested command.
+An exhausted bot allowance still prevents the bot from taking a turn.
+
+```sh
+~/.second-wind/bin/second-wind bridge local --check
+~/.second-wind/bin/second-wind bridge local --instructions
+```
+
+The first command checks configuration. The second prints the format.
+Neither runs a model, reads an API key, enables a service or sends a message.
+When multiple bots are configured, specify the exact name with `--bot`.
+The name selects a local policy. It cannot authenticate a remote sender.
+Do not expose this command on a network or grant new machine permissions.
+
+For an authorised review, pass one request to `bridge local` on standard
+input. Use a literal input stream or a private file. Avoid shell interpolation
+of user text. The existing request format below supports `start`, `send`,
+`status` and `close` with a named session. Only review mode is accepted,
+even if the polling worker permits edits. A local result goes directly to
+the caller. The result excludes native session identifiers, diagnostic logs
+and the local workspace path. The reply itself can contain private content.
+
+The ledger in `bridge/local.sqlite3` is separate from the network worker.
+Local calls never import a pending job or resume a network session. Retrying
+the identical ID and request returns the saved outcome. A different request
+with that ID is refused. After an interruption, inspect local history before
+starting new work. Never reuse an old task under a new ID.
 
 ## Enable it deliberately
 

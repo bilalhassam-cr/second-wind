@@ -336,6 +336,10 @@ def bridge_findings(cfg, now):
     except (ValueError, AttributeError, TypeError, KeyError):
         return [{"level": FIX, "code": "bridge-state", "who": "Grok Bot bridge",
                  "what": "The bridge status is unreadable.", "fix": "Inspect bridge status before starting new work."}]
+    if state == "route-paused":
+        return [{"level": FIX, "code": "bridge-route", "who": "Grok Bot bridge",
+                 "what": "Legacy polling paused after the saved conversation returned HTTP 404.",
+                 "fix": "Use bridge local --check on this computer. Verify the saved route before restarting."}]
     if state == "error":
         if "404" in str(beat.get("error", "")):
             return [{"level": FIX, "code": "bridge-route", "who": "Grok Bot bridge",
