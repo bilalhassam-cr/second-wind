@@ -1285,6 +1285,76 @@ class RunnerTests(unittest.TestCase):
             setattr(self.app, attr, previous)
         self.assertEqual(self.app.actions, [])
 
+    def test_saved_link_can_be_read_offline_without_opening_the_app(self):
+        self.native_address()
+        self.assertEqual(self.run_job('--review')[0], 0)
+        before = self.state()
+        self.app.actions.clear()
+        with mock.patch.object(muse, 'open_window', side_effect=AssertionError('must stay offline')):
+            code, out, err = self.cli('muse', 'link', '--account', 'muse', '--saved')
+        self.assertEqual((code, out, err), (0, self.thread + '\n', ''))
+        self.assertEqual(self.state(), before)
+        self.assertEqual(self.app.actions, [])
+
+    def test_saved_link_refuses_unverified_pending_and_other_account_receipts(self):
+        self.link_fixture()
+        before = self.state()
+        with mock.patch.object(muse, 'open_window', side_effect=AssertionError('must stay offline')):
+            code, out, err = self.cli('muse', 'link', '--saved')
+            self.assertNotEqual(code, 0)
+            self.assertEqual(out, '')
+            self.assertIn('No saved', err)
+        self.assertEqual(self.state(), before)
+        self.app = FakeApp()
+        self.native_address()
+        self.assertEqual(self.run_job('--review')[0], 0)
+        saved = self.state()
+        spot = next(self.home.glob('muse-*.json'))
+        for fields in ({'open': True}, {'unread': ['private']}, {'main': True}, {'confirmed': False},
+                       {'thread': dict(saved['thread'], scope='another')}, {'thread': []}):
+            spot.write_text(json.dumps(dict(saved, **fields)))
+            code, out, err = self.cli('muse', 'link', '--saved')
+            self.assertNotEqual(code, 0)
+            self.assertEqual(out, '')
+            self.assertNotIn(self.thread, err)
+
+    def test_saved_is_only_accepted_for_link_and_never_sends(self):
+        for args in (('check',), ('doctor',), ('test', '--send'), ('link', '--send'),
+                     ('drop',), ('setup', '--assistant', 'Juniper')):
+            self.assertNotEqual(self.cli('muse', *args, '--saved')[0], 0)
+        self.assertEqual(self.app.actions, [])
+        self.assertFalse(list(self.home.glob('muse-*.json')))
+
+    def test_link_to_a_settled_receipt_can_retry_a_single_interrupted_read(self):
+        self.native_address()
+        self.assertEqual(self.run_job('--review')[0], 0)
+        self.app.actions.clear()
+        with mock.patch.object(self.app, 'tree', wraps=self.app.tree) as tree:
+            self.assertEqual(self.cli('muse', 'link'), (0, self.thread + '\n', ''))
+        tree.assert_called_once_with(retry_interrupted=True)
+        self.assertEqual(self.app.actions, [])
+
+    def test_untitled_pending_side_chat_shows_how_to_recover_without_resending(self):
+        self.app.plan = ['busy']
+        press = self.app.press
+
+        def untitled(item):
+            press(item)
+            if item.label == 'Send':
+                self.app.chats[self.app.current]['name'] = ''
+
+        self.app.press = untitled
+        code, out, err = self.cli('muse', 'test', '--send')
+        self.assertEqual((code, out), (124, ''))
+        self.assertEqual(self.state()['title'], '')
+        self.assertTrue(self.state()['open'])
+        for message in (err, self.cli('muse', 'doctor')[1], self.cli('status', 'muse')[1]):
+            self.assertIn('Still sending', message)
+            self.assertIn('front', message)
+            self.assertIn('check', message)
+            self.assertIn('never resend', message.lower())
+        self.assertEqual(self.app.actions.count(('press', 'Send')), 1)
+
     def test_stored_link_rejects_another_tag_or_profile_and_malformed_ids(self):
         self.native_address()
         self.assertEqual(self.run_job('--review')[0], 0)

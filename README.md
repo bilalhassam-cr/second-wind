@@ -172,7 +172,9 @@ the private link after checking the assistant in the Mac app. When a
 reply settles, Second Wind can save the verified conversation ID in
 your local receipt. That lets you find the chat even if Muse search
 misses it. Open the link in the same Muse account. Nothing is sent.
-If Muse is still loading side chats, the command can wait up to 150 seconds.
+For the last settled conversation, `./wind muse link --saved` reads the
+private receipt offline. This skips checking the current app sign-in.
+The live lookup can wait up to 150 seconds while Muse loads side chats.
 Use `./wind muse doctor` for an immediate window check.
 If several side chats have the same title, Second Wind can search Muse
 for the short message ID and verify the original request. Finish any

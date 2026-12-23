@@ -685,13 +685,13 @@ class Window:
             screen = self.screen()
         return screen
 
-    def ready(self, error=NotSent):
+    def ready(self, error=NotSent, **read_options):
         """The chat screen, with the right assistant on it."""
         started = self.backend.prepare()
         sidebar_end = self.until(SIDEBAR_SECONDS)
         end = self.until(60 if started else 6)
         while True:
-            root = self.backend.tree()
+            root = self.backend.tree(**read_options)
             screen = read_screen(root)
             if screen.loading_chats:
                 screen = self.wait_for_sidebar(screen, sidebar_end, error)

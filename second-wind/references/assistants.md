@@ -78,7 +78,12 @@ address. This works even if the chat was renamed. Without a saved ID,
 Second Wind can briefly switch chats to verify the tagged message and
 address in the app.
 
-The command sends nothing and leaves pending replies for `muse check`.
+If the app is closed or unresponsive, run `"$SW" muse link --saved`.
+It uses the private receipt without launching Muse or checking the current
+sign-in. It requires a settled side chat with a verified ID and the same
+profile and assistant. Only open the link in the intended account.
+
+Both lookups send nothing and leave pending replies for `muse check`.
 Main chat has no separate thread link. Older clients that hide the address
 cannot provide a verified link.
 
@@ -130,6 +135,10 @@ in Muse before checking again.
 
 ### When delivery is unclear
 
+* **Still sending** can appear before Muse assigns a side chat title or
+  web address. Bring Muse to the front and keep that chat visible. When the
+  first command ends, run `"$SW" muse check --wait 60` to collect the reply.
+  Leave the original request in place. Never send a second copy.
 * **Message visible** means Muse displayed the tagged request. Look for an
   actual reply before treating the task as complete. If another caller is
   collecting it, let that caller finish. A **Try again** notice leaves the

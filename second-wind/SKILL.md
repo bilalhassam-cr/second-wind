@@ -119,6 +119,10 @@ message. A workspace path alone does not give a remote bot access to files.
   If the user wants to see the side chat, `muse link` checks the assistant
   and prints a private link from the verified receipt or the live tagged
   message. Keep it out of shared logs and reports.
+  With the app unavailable, `muse link --saved` prints the address from
+  the last settled receipt offline. It cannot verify a current sign-in
+  or a new reply. If Muse shows Still sending, bring the app forward and
+  keep the original chat visible. Collect that turn without sending again.
   For repeated titles, `link` and `check` can search Side chats by message
   ID. Leave existing searches alone. If a match is uncertain, have the
   user show the tagged message before trying to read it again.

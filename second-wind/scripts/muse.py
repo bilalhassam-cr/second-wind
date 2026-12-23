@@ -152,6 +152,14 @@ def mark_read(state):
         state["unread"] = []
 
 
+def sending_hint(state):
+    if (state and state.get("confirmed") and state.get("open")
+            and state.get("main") is False and not state.get("title")):
+        return ('If Muse shows "Still sending", bring Muse to the front and leave the '
+                'original chat open. ')
+    return ""
+
+
 def pending_hint(state, action):
     """Report the saved receipt without opening a chat or consuming a reply."""
     if state.get("retry_notice"):
@@ -160,7 +168,7 @@ def pending_hint(state, action):
         receipt = "Message visible in Muse. Reply pending."
     else:
         receipt = "Muse delivery is unconfirmed."
-    return f"{receipt} Let any active caller finish, then run {action} if still pending. Never resend."
+    return f"{receipt} {sending_hint(state)}Let any active caller finish, then run {action} if still pending. Never resend."
 
 
 def doctor(args):
@@ -346,6 +354,8 @@ def run(args, config, profile, *, connection_test=False):
             code, delivery = 4, "The assistant finished without replying. Never resend.\n"
         else:
             code, delivery = 124, WAITING[outcome]
+        if phase == "after" and outcome == "waiting" and not interrupted:
+            delivery = sending_hint(state) + delivery
         output, code, delivery = checked_reply(state, outcome, output, code, delivery)
         result = ("unsent" if phase == "before" else "uncertain" if phase == "sending" else
                   "complete" if outcome == "settled" else "pending")
@@ -444,8 +454,9 @@ def check(args):
         elif outcome == "error":
             code, delivery = 124, previous + ". Check again. Never resend.\n"
         elif outcome == "waiting":
-            code, delivery = 124, ("more may follow; check again; never resend\n" if output else
-                                   "still working, nothing new yet; check again later; never resend\n")
+            code = 124
+            delivery = sending_hint(state) + ("More may follow. Check again. Never resend.\n" if output else
+                                              "Still working. Check again later. Never resend.\n")
         else:
             code, delivery = 124, WAITING[outcome]
         output, code, delivery = checked_reply(state, outcome, output, code, delivery)
@@ -552,6 +563,8 @@ def command(args):
             args.wait = 30
         if args.send and args.action != "test":
             raise sw.WindError("--send is only for muse test")
+        if args.saved and args.action != "link":
+            raise sw.WindError("--saved is only for muse link")
         if args.action != "setup" and (args.assistant is not None or args.label is not None):
             raise sw.WindError("--assistant and --label are only for muse setup")
         args.account = sw.assistant_account(args)
@@ -593,11 +606,16 @@ def _command(args):
         if not profile.get("assistant"):
             raise sw.WindError("Set the assistant name with muse setup before looking up a link.")
         link = saved_link(state, profile)
+        if args.saved:
+            if not link or state["open"] or state["unread"]:
+                raise sw.WindError("No saved link for a settled side chat. Check the original conversation in Muse.")
+            print(link)
+            return 0
         window = open_window(profile)
         if link:
             # Verify the current assistant without searching, changing chats
             # or recording any new activity against the original message.
-            screen = window.ready(muse_window.MuseError)
+            screen = window.ready(muse_window.MuseError, retry_interrupted=True)
             window.safe_to_act(screen)
             if (screen.thread_url != link and
                     muse_window.replies_after(screen.messages, state["tag"]) is not None):
@@ -644,6 +662,9 @@ def add_parser(commands):
                       help="link prints the private URL of the last verified side chat")
     muse.add_argument("--send", action="store_true",
                       help="test only. Send one connection check in a new side chat. Without this flag test previews.")
+    muse.add_argument("--saved", action="store_true",
+                      help="link only. Print the last settled side chat's private address from its receipt "
+                           "without opening Muse or checking the current sign-in.")
     muse.add_argument("--prompt-file", help="draft: print a review prompt locally from a file or - for stdin")
     muse.add_argument("--last", type=int, default=10)
     muse.add_argument("--wait", type=float,

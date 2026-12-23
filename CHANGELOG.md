@@ -7,6 +7,9 @@
   matching views of the tagged turn. `muse link` checks the pinned assistant
   and can return the address without switching chats. `muse check` still
   reads the live conversation.
+* Use `muse link --saved` for the last settled link while the app is
+  closed or unresponsive. This offline lookup cannot verify the current
+  sign-in. Pending untitled chats now explain how to handle Still sending.
 * When Muse repeats a side chat title, `muse link` and `muse check` can
   use the short message ID in the app's sidebar search. Second Wind checks
   the original user message in the matching chat before returning a link
