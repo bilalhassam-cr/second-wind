@@ -136,6 +136,11 @@ Do not "simplify" these away; each cost real debugging time.
   on Return while it holds the keyboard focus, and Return is posted to the Muse
   process alone, only after the row itself reports the focus and the message
   box is empty. "Main chat" does open on a press.
+- Muse 20 can send an Accessibility value to the focused editor even
+  when the caller targets a different field. Recheck focus and emptiness
+  before writing. For repeated side chat titles, only the generated ID
+  may enter an empty sidebar search. A result snippet can help navigate.
+  Always verify the tagged user turn in the open conversation.
 - Muse adds notes to a name in its side list: "Unread updates", an age such as
   "1m" and "More thread actions". "Main chat" takes them too, and for an hour
   on 17 December 2026 the chat read as an unknown screen because of it.

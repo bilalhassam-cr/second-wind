@@ -797,6 +797,36 @@ class WindowTests(unittest.TestCase):
             self.window.open_job('', 'second-wind aa', main=False)
         self.assertEqual(self.app.actions, [])
 
+    def test_search_result_labels_are_never_printed_on_a_failed_press(self):
+        mac = mw.Mac()
+        mac.ax = mock.Mock()
+        mac.ax.AXUIElementPerformAction.return_value = -25202
+        mac._name = lambda value: value
+        with self.assertRaises(mw.MuseError) as raised:
+            mac.press(node('AXButton', title='Private search snippet'))
+        self.assertNotIn('Private search snippet', str(raised.exception))
+
+    def test_muse_must_focus_the_empty_composer_before_filling_it(self):
+        self.app.focused = 'another field'
+        self.app.focus_works = False
+        with self.assertRaisesRegex(mw.NotSent, 'focus'):
+            self.window.send('[second-wind aa] hi', 'second-wind aa')
+        self.assertEqual(self.app.actions, [('press', 'New side chat'), ('focus', 'Message')])
+        self.assertEqual(self.app.draft, '')
+
+    def test_session_field_must_still_be_empty_and_focused_at_the_native_write(self):
+        mac = mw.Mac()
+        mac.cf, mac.ax = mock.Mock(), mock.Mock()
+        mac.cf.CFGetTypeID.return_value = mac.cf.CFStringGetTypeID.return_value = 11
+        field = node('AXTextField', sub='AXSearchField', desc='Search')
+        for raw, length, focused in [(None, 0, True), (1, 4, True), (1, 0, False)]:
+            mac._copy = mock.Mock(return_value=raw)
+            mac.cf.CFStringGetLength.return_value = length
+            mac.has_focus = mock.Mock(return_value=focused)
+            with self.assertRaises(mw.MuseError):
+                mac.search_id(field, '1234abcd')
+            mac.ax.AXUIElementSetAttributeValue.assert_not_called()
+
     def test_same_title_with_unread_badge_is_ambiguous_even_with_an_exact_row(self):
         for badge in (' Unread updates 1m', ' Unread updates just now More thread actions'):
             with self.subTest(badge=badge):
@@ -943,6 +973,221 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(self.app.current, 0)
         with self.assertRaises(mw.MuseError):
             window(self.app).open_job('Gone', 'second-wind zz')
+
+
+class SidebarSearch(FakeApp):
+    """Muse 20 replaces the side chat list while a query is visible."""
+
+    thread = 'https://muse.ai/thread/12345678-1234-abcd-8100-123456789abc'
+    tag = 'second-wind a1b2c3d4'
+    name = 'Connection check'
+
+    def __init__(self):
+        super().__init__()
+        self.chats[1:] = [dict(name=self.name, messages=[('user', 'Different')]),
+                          dict(name=self.name, messages=[('user', '[' + self.tag + '] hello'),
+                                                         ('assistant', 'Answer')])]
+        self.query, self.reads = '', 0
+        self.results = ['OK a1b2c3d4\n2m ' + self.name, '[' + self.tag + '] hello…\n2m ' + self.name]
+        self.on_query = lambda: None
+        self.on_open = lambda: None
+        self.on_focus = lambda: None
+
+    def tree(self, **kwargs):
+        if self.query:
+            self.reads += 1
+            self.on_query()
+        root = super().tree(**kwargs)
+        page = next(n for n in root.walk() if n.role == 'AXWebArea')
+        page.url = self.thread if self.current else 'https://muse.ai/'
+        nav = next(n for n in page.walk() if n.desc == 'Side chats')
+        nav.sub = 'AXLandmarkNavigation'
+        field = node('AXTextField', sub='AXSearchField', desc='Search', title='Search', value=self.query, ref='box')
+        if self.query:
+            nav.children = [node('AXButton', desc='Clear search', title='Clear search')]
+            if self.reads == 1:
+                nav.children.append(node('AXGroup', desc='Loading'))
+            else:
+                nav.children.extend(node('AXButton', title=text, ref='hit') for text in self.results)
+        nav.children.insert(0, field)
+        return root
+
+    def focus(self, item):
+        if item.ref != 'box':
+            return super().focus(item)
+        if self.focus_works:
+            self.focused = 'box'
+        self.on_focus()
+
+    def search_id(self, field, value):
+        if self.focused != 'box':
+            raise AssertionError('the app can put text in the focused composer')
+        self.actions.append(('search', value))
+        self.query = value
+
+    def press(self, item):
+        if item.ref == 'hit':
+            self.actions.append(('open', item.label))
+            self.current = 2
+            self.on_open()
+        elif item.label == 'Clear search':
+            self.actions.append(('clear', self.query))
+            self.query = ''
+        else:
+            super().press(item)
+
+
+class RepeatedTitleTests(unittest.TestCase):
+    def setUp(self):
+        self.app = SidebarSearch()
+        self.win = window(self.app)
+
+    def link(self):
+        return self.win.job_link(self.app.name, self.app.tag)
+
+    def test_only_the_tagged_result_is_opened_and_the_previous_view_is_restored(self):
+        self.assertEqual(self.link(), self.app.thread)
+        self.win.restore(allow_busy=False)
+        self.assertEqual(self.app.actions, [('search', 'a1b2c3d4'), ('open', self.app.results[1]),
+                                            ('clear', 'a1b2c3d4'), ('press', 'Main chat')])
+        self.assertEqual(self.app.query, '')
+        self.assertEqual(self.app.current, 0)
+
+    def test_check_collects_the_original_user_turn_without_sending(self):
+        self.win.open_job(self.app.name, self.app.tag, main=False)
+        replies, state = self.win.collect(self.app.tag, 0, self.win.clock() + 60, patience=0)
+        self.assertEqual((replies, state), (['Answer'], 'settled'))
+        self.assertFalse(self.app.query)
+        self.assertEqual([k for k, _ in self.app.actions], ['search', 'open', 'clear'])
+
+    def test_check_can_return_to_the_active_tagged_turn(self):
+        self.app.on_open = lambda: setattr(self.app, 'busy', True)
+        self.win.open_job(self.app.name, self.app.tag, main=False)
+        self.assertFalse(self.app.query)
+        self.assertTrue(self.app.busy)
+        self.assertEqual([k for k, _ in self.app.actions], ['search', 'open', 'clear'])
+
+    def test_result_must_still_be_the_original_after_clearing_the_search(self):
+        press = self.app.press
+
+        def lose_pin(item):
+            press(item)
+            if item.label == 'Clear search':
+                self.app.assistant = 'Other'
+
+        self.app.press = lose_pin
+        with self.assertRaisesRegex(mw.MuseError, 'assistant'):
+            self.win.open_job(self.app.name, self.app.tag, main=False)
+        self.assertEqual([k for k, _ in self.app.actions], ['search', 'open', 'clear'])
+
+    def test_mac_search_refuses_anything_except_a_generated_id_and_the_known_search_field(self):
+        mac = mw.Mac()
+        mac.set_value = mock.Mock()
+        search = node('AXTextField', sub='AXSearchField', desc='Search')
+        for field, value in [(node('AXTextArea', desc='Message'), '12345678'),
+                             (node('AXTextField', desc='Search'), '12345678'),
+                             (node('AXTextField', desc='Other', sub='AXSearchField'), '12345678'),
+                             (search, '12345678\n'), (search, 'hello'), (search, 'aabbccdde')]:
+            with self.assertRaises(mw.MuseError):
+                mac.search_id(field, value)
+        mac.set_value.assert_not_called()
+
+    def test_existing_search_preview_is_read_only_and_redacted(self):
+        self.app.query = 'unrelated user search'
+        with self.assertRaisesRegex(mw.MuseError, 'search') as caught, \
+                mock.patch.object(muse, 'open_window', return_value=self.win):
+            muse.inspect_window({'assistant': 'Juniper'})
+        self.assertNotIn(self.app.query, str(caught.exception))
+        snapshot = mw.tree_to_text(self.app.tree(), redact=True)
+        for sensitive in [self.app.query, self.app.tag, self.app.name, self.app.thread]:
+            self.assertNotIn(sensitive, snapshot)
+        self.assertEqual(self.app.actions, [])
+
+    def test_existing_search_is_never_replaced_or_cleared(self):
+        self.app.query = 'my private search'
+        with self.assertRaisesRegex(mw.MuseError, 'search') as caught:
+            self.link()
+        self.assertNotIn(self.app.query, str(caught.exception))
+        self.assertEqual(self.app.actions, [])
+
+    def test_unfocused_search_or_a_new_draft_cannot_receive_the_id(self):
+        for attr, value in [('focus_works', False), ('draft', 'keep'), ('query', 'keep'), ('used', True)]:
+            with self.subTest(attr=attr):
+                app = SidebarSearch()
+                if attr == 'focus_works':
+                    app.focus_works = False
+                else:
+                    app.on_focus = lambda: setattr(app, attr, value)
+                with self.assertRaises(mw.MuseError):
+                    window(app).job_link(app.name, app.tag)
+                self.assertEqual(app.actions, [])
+                self.assertEqual(getattr(app, attr), value)
+
+    def test_active_user_or_unverified_destination_never_starts_a_search(self):
+        for attr, value in [('used', True), ('draft', 'private draft'), ('dialog', 'Private'),
+                            ('busy', True), ('approval', True), ('assistant', 'Other')]:
+            with self.subTest(attr=attr), mock.patch.object(self.app, attr, value):
+                with self.assertRaises(mw.MuseError):
+                    self.link()
+                self.assertEqual(self.app.actions, [])
+        self.win.assistant = None
+        with self.assertRaises(mw.MuseError):
+            self.link()
+        self.assertEqual(self.app.actions, [])
+
+    def test_no_search_for_a_missing_title_main_job_or_arbitrary_text(self):
+        for args in [('Missing', self.app.tag, False), (self.app.name, self.app.tag, True),
+                     (self.app.name, 'a1b2c3d4', False), (self.app.name, 'second-wind a1b2c3d4\n', False)]:
+            with self.subTest(args=args), self.assertRaises(mw.MuseError):
+                self.win.open_job(*args)
+        self.assertEqual(self.app.actions, [])
+
+    def test_only_one_exact_result_can_be_opened(self):
+        hit = self.app.results[1]
+        for options in [[], [hit, hit], [hit.replace('a1b2c3d4', 'a1b2c3d40')], ['Quoted ' + hit],
+                        [hit + ' again'], [hit.replace('2m ', '2m Other ')], [self.app.results[0]]]:
+            with self.subTest(matches=len(options)):
+                app = SidebarSearch()
+                app.results = options
+                win = window(app)
+                with self.assertRaises(mw.MuseError):
+                    win.job_link(app.name, app.tag)
+                self.assertEqual(app.actions, [('search', 'a1b2c3d4'), ('clear', 'a1b2c3d4')])
+                self.assertLess(win.clock.now, 18)
+
+    def test_never_open_a_disappearing_match(self):
+        def change():
+            if self.app.reads == 3:
+                self.app.results = []
+
+        self.app.on_query = change
+        with self.assertRaises(mw.MuseError):
+            self.link()
+        self.assertEqual([k for k, _ in self.app.actions], ['search', 'clear'])
+
+    def test_stop_if_the_user_or_app_changes_during_search(self):
+        for attr, value in [('used', True), ('draft', 'keep me'), ('query', 'new search'),
+                            ('dialog', 'Private'), ('approval', True), ('assistant', 'Other')]:
+            with self.subTest(attr=attr):
+                app = SidebarSearch()
+                app.on_query = lambda: setattr(app, attr, value)
+                with self.assertRaises(mw.MuseError):
+                    window(app).job_link(app.name, app.tag)
+                self.assertEqual(app.actions, [('search', 'a1b2c3d4')])
+                self.assertEqual(getattr(app, attr), value)
+
+    def test_a_quoted_tag_cannot_substitute_for_the_user_message(self):
+        self.app.chats[2]['messages'] = [('assistant', '[' + self.app.tag + '] hello')]
+        with self.assertRaises(mw.MuseError):
+            self.link()
+        self.assertEqual([k for k, _ in self.app.actions], ['search', 'open'])
+
+    def test_draft_after_the_search_press_remains_untouched(self):
+        self.app.on_open = lambda: setattr(self.app, 'draft', 'restored draft')
+        with self.assertRaisesRegex(mw.MuseError, 'draft'):
+            self.link()
+        self.assertEqual([k for k, _ in self.app.actions], ['search', 'open'])
+        self.assertEqual(self.app.draft, 'restored draft')
 
 
 class RunnerTests(unittest.TestCase):

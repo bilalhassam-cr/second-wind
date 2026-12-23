@@ -348,6 +348,27 @@ def parse_menu(frames):
                        or (more and len(frames) < 2)}
 
 
+def quiet_disclosure(screen, shown, left):
+    """Wait for a full quiet interval on the selected More models row.
+    Identical repaints can restart the wait twice. Never follow a change
+    of selection or spend more than the original reader budget."""
+    for _ in range(3):
+        quiet = left(0.25)
+        if not quiet or quiet < 0.25:
+            break
+        count = len(screen.chunks)
+        screen.pump(quiet)
+        current = screen.display[0]
+        blocked = dialog(current)
+        if blocked:
+            return False, blocked
+        if screen.closed or current != shown:
+            break
+        if len(screen.chunks) == count:
+            return True, None
+    return False, None
+
+
 def menu_frames(screen, left, type_when_clear):
     """Read /model, including older pages and the 2.1.357 disclosure row.
     An unrecognised layout yields a partial list. Never select a model."""
@@ -387,15 +408,10 @@ def menu_frames(screen, left, type_when_clear):
                 break
             # This is the only row where Enter can be used. Require a quiet,
             # unchanged screen, then check for a new dialog before the key.
-            quiet = left(0.25)
-            if not quiet or quiet < 0.25:
-                break
-            count = len(screen.chunks)
-            screen.pump(quiet)
-            blocked = dialog(screen.display[0])
+            ready, blocked = quiet_disclosure(screen, shown, left)
             if blocked:
                 return blocked, {}
-            if screen.closed or len(screen.chunks) != count or screen.display[0] != shown:
+            if not ready:
                 break
             stop = type_when_clear(b"\r")
             if stop:

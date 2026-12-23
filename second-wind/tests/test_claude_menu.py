@@ -200,7 +200,31 @@ class Disclosure(unittest.TestCase):
                 self.assertTrue(menu["partial"])
                 self.assertEqual(self.keys, [b"\x1b[A"])
 
-    def test_redraw_or_closure_during_quiet_period_stops_input(self):
+    def test_identical_repaint_needs_a_full_quiet_period_before_expansion(self):
+        expanded = self.focus.replace("▸", "▾").replace("expand", "collapse")
+        expanded = expanded.replace("↑/↓", "  3. Haiku 4.5\n↑/↓")
+        status, menu = self.read(self.first, self.focus, self.focus, None, expanded)
+        self.assertEqual(status, "menu")
+        self.assertFalse(menu["partial"])
+        self.assertEqual(menu["listed"], ["Opus 5.6", "Haiku 4.5"])
+        self.assertEqual(self.keys, [b"\x1b[A", b"\r"])
+
+    def test_repaints_never_override_a_changed_row_or_dialog(self):
+        for changed in (self.first, self.focus.replace("expand", "save"),
+                        self.focus.replace("Opus", "Sonnet")):
+            _, menu = self.read(self.first, self.focus, self.focus, changed, self.focus, None)
+            self.assertTrue(menu["partial"])
+            self.assertEqual(self.keys, [b"\x1b[A"])
+        self.assertEqual(self.read(self.first, self.focus, self.focus, "Please sign in"),
+                         ("login", {}))
+        self.assertEqual(self.keys, [b"\x1b[A"])
+
+    def test_continuous_repaints_stop_without_pressing_enter(self):
+        _, menu = self.read(self.first, self.focus, self.focus, self.focus, self.focus, None)
+        self.assertTrue(menu["partial"])
+        self.assertEqual(self.keys, [b"\x1b[A"])
+
+    def test_changed_page_or_closure_during_quiet_period_stops_input(self):
         for next_page in (self.first, self.focus, "closed"):
             with self.subTest(next_page=next_page):
                 _, menu = self.read(self.first, self.focus, next_page)

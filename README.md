@@ -172,6 +172,9 @@ the private link after checking the assistant and the original message
 in the Mac app. Open it in the same Muse account. Nothing is sent.
 If Muse is still loading side chats, the command can wait up to 150 seconds.
 Use `./wind muse doctor` for an immediate window check.
+If several side chats have the same title, Second Wind can search Muse
+for the short message ID and verify the original request. Finish any
+open sidebar search first.
 
 `--detach` returns a receipt when the message appears. `./wind muse check`
 collects the reply. A retry notice requires inspection. For a manual

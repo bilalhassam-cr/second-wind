@@ -40,6 +40,8 @@ def inspect_window(profile):
     window.backend.prepare(launch=False)
     screen = window.screen(retry_interrupted=True)
     if not screen.ok:
+        if screen.searching:
+            raise muse_window.MuseError(screen.reason)
         if screen.loading_chats:
             if profile.get("assistant") and profile["assistant"] in screen.names:
                 raise sw.DeliveryBlocked("Muse assistant matched. " + screen.reason,

@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.0.6 · 23 December 2026
+
+* When Muse repeats a side chat title, `muse link` and `muse check` can
+  use the short message ID in the app's sidebar search. Second Wind checks
+  the original user message in the matching chat before returning a link
+  or collecting a reply. It leaves an existing search alone.
+* Muse can direct text to the field that has keyboard focus. Second Wind
+  now checks focus and the empty field before entering a message or search
+  ID. If the chat, assistant or draft changes, the handoff stops.
+* When Claude Code redraws the same More models row, Second Wind waits
+  for the menu to settle before expanding it. A changed selection or
+  sign-in prompt still stops the check without choosing a model.
+
 ## 2.0.5 · 23 December 2026
 
 * Muse can show an old conversation while it loads side chats for over

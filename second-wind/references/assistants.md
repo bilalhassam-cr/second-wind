@@ -62,7 +62,7 @@ startup. A short limit can expire before Muse finishes loading.
 The expected reply is `OK` followed by that ID. A mismatch returns exit 4
 without printing the unexpected text. A late reply can still be verified
 with `"$SW" muse check --wait 30`. Keep the original chat and avoid a
-second send. If two titles match, open the one with the original ID yourself.
+second send.
 
 ### Find the conversation in a browser
 
@@ -72,9 +72,20 @@ original message tag and the app's address twice before printing a link.
 Open it in a browser signed in to the same Muse account. Keep it private.
 
 The command sends nothing and leaves pending replies for `muse check`.
-Main chat has no separate thread link. If the title changed or is shared by
-two chats, show the original side chat in Muse and run the command again.
-Older clients that hide the address cannot provide a verified link.
+Main chat has no separate thread link. Older clients that hide the address
+cannot provide a verified link.
+
+If two side chats have the same title, `muse link` and `muse check` can
+use the search box in the Muse 20 sidebar. Second Wind enters only the
+eight-character ID from the saved message tag. It requires a pinned
+assistant, an empty search box and one stable result with the original
+title and tag. It then verifies the user message in the actual chat
+and clears its own search. A draft or an existing search stops the lookup.
+
+If the title changed or the match is unclear, open the original chat in
+Muse. Search Side chats for the ID inside `[second-wind 1234abcd]` in your
+request, using your own ID in place of `1234abcd`. Open the result that
+starts with the tag, clear the search and run the command again.
 
 ### Send once and collect later
 

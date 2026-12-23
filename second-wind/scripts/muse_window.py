@@ -339,6 +339,9 @@ class Screen:
         self.side_chats, self.messages, self.names = [], [], set()
         self.retry_tags = set()
         self.loading_chats = False
+        self.search = self.clear_search = None
+        self.searching = False
+        self.results = []
 
     def row(self, name):
         """The side chat called name, in the side list."""
@@ -410,7 +413,7 @@ def blocking_dialog(root, node):
     return True
 
 
-def read_screen(root):
+def read_screen(root, *, search_id=None):
     """Recognise the chat screen, or say why this is not it."""
     screen = Screen()
     nodes = list(root.walk())
@@ -464,6 +467,21 @@ def read_screen(root):
     screen.main_chat = main_chats[0] if len(main_chats) == 1 else None
     asked = {node.label for node in inside if node.role in ("AXButton", "AXPopUpButton")}
     screen.approval = "Deny" in asked and bool(asked & ALLOW)
+    # A search temporarily replaces the navigation buttons in Muse 20.
+    # Never treat a user's existing search as our own or as a send target.
+    if nav is not None:
+        fields = [n for n in nav.children if n.role == "AXTextField" and n.sub == "AXSearchField"]
+        clears = [n for n in nav.children if n.role == "AXButton" and n.label == "Clear search"]
+        if nav.sub == "AXLandmarkNavigation" and len(fields) == 1 and fields[0].label == "Search":
+            screen.search = fields[0]
+        screen.searching = bool(clears or any(n.value for n in fields))
+        if screen.searching:
+            if (not search_id or not screen.search or screen.search.value != search_id
+                    or len(clears) != 1 or main_chats or new_chats):
+                screen.reason = "A side chat search is open in Muse. Clear it before continuing."
+                return screen
+            screen.clear_search = clears[0]
+            screen.results = [n for n in nav.children if n.role == "AXButton" and n is not clears[0]]
     if (log is not None and screen.composer is not None and nav is not None
             and any(child.role == "AXGroup" and child.sub == "AXEmptyGroup"
                     and child.label == "Loading side chats" for child in nav.children)):
@@ -476,9 +494,10 @@ def read_screen(root):
                          "controls. If they stay missing, check the same assistant at https://muse.ai/ "
                          "with your existing account, then return to the app. Never resend a pending message.")
         return screen
-    missing = [name for name, found in (("the conversation", log), ("the message box", screen.composer),
-                                        ("New side chat", screen.new_side_chat),
-                                        ("Main chat", screen.main_chat)) if found is None]
+    required = [("the conversation", log), ("the message box", screen.composer)]
+    if not screen.searching:
+        required.extend([("New side chat", screen.new_side_chat), ("Main chat", screen.main_chat)])
+    missing = [name for name, found in required if found is None]
     if missing:
         # Unknown labels, including dialog titles, can contain names and file paths.
         screen.reason = "Muse is not showing the chat (no " + ", no ".join(missing) + ")."
@@ -552,8 +571,8 @@ class Window:
         if self.deadline is not None and self.clock() >= self.deadline:
             raise NotSent("the send deadline expired. Check the draft in Muse.")
 
-    def screen(self, **read_options):
-        return read_screen(self.backend.tree(**read_options))
+    def screen(self, *, search_id=None, **read_options):
+        return read_screen(self.backend.tree(**read_options), search_id=search_id)
 
     def wait(self, test, seconds, failure, error=MuseError):
         end = self.until(seconds)
@@ -589,6 +608,27 @@ class Window:
         if node is None or not _named(node.label, label):
             raise MuseError("no " + label + " control on the screen")
         self.backend.press(node)
+
+    def focused_field(self, screen, *, search=False):
+        """Muse can apply an AXValue to whichever edit field has focus.
+        Confirm both the field and its surrounding chat after any focus move."""
+        field = screen.search if search else screen.composer
+        if not self.backend.has_focus(field):
+            self.before_action()
+            self.backend.focus(field)
+            self.sleep(0.35)
+            current = self.screen()
+            self.safe_to_act(current)
+            if ((current.route, current.thread_url, current.chat, current.side_marker, current.messages) !=
+                    (screen.route, screen.thread_url, screen.chat, screen.side_marker, screen.messages)):
+                raise MuseError("Muse changed chats while focusing a field. Check the current chat.")
+            screen = current
+            field = screen.search if search else screen.composer
+        other = screen.composer if search else screen.search
+        if (field is None or field.value or not self.backend.has_focus(field)
+                or (other and self.backend.has_focus(other))):
+            raise MuseError("Cannot verify keyboard focus in Muse. No text was entered.")
+        return screen
 
     def show(self, name, *, allow_busy=True):
         """Open the side chat called name; an empty name is the main chat.
@@ -658,7 +698,7 @@ class Window:
                 # behind whatever is in front, and allow it time to load.
                 self.backend.reopen()
                 started, end = True, self.until(60)
-            if screen.ok or self.clock() >= end or screen.reason.startswith("a dialog is open"):
+            if screen.ok or screen.searching or self.clock() >= end or screen.reason.startswith("a dialog is open"):
                 break
             self.sleep(min(1, max(0, end - self.clock())))
         if not screen.ok:
@@ -736,6 +776,7 @@ class Window:
             else:
                 self.press(screen.new_side_chat, "New side chat")
             screen = self.empty_destination(main, require_route=bool(screen.route))
+            screen = self.focused_field(screen)
             history = screen.messages
             destination = screen.side_marker, screen.route
             self.before_action()
@@ -773,6 +814,60 @@ class Window:
         # Save it before the next read or a detached return can lose it.
         return replies_after(screen.messages, tag) or []
 
+    def find_repeated_title(self, start, title, tag, *, allow_busy):
+        """Use only the generated ID in the sidebar. Never press a title
+        chosen by position or take a reply or URL from a result snippet."""
+        code = tag.split()[-1]
+        origin = start.route, start.thread_url, start.chat
+
+        def original(s):
+            return s.thread_url and s.chat == title and replies_after(s.messages, tag) is not None
+
+        def filtered(*, opened=False):
+            screen = self.screen(search_id=code)
+            self.safe_to_act(screen, allow_busy=opened and allow_busy and original(screen))
+            if screen.clear_search is None:
+                raise MuseError("The side chat search changed. Check the original message in Muse.")
+            return screen
+
+        def matches(row):
+            # Muse shows the snippet above an age and the exact title.
+            first, sep, last = row.title.partition("\n")
+            return (not row.desc and not row.children and first.startswith("[" + tag + "] ") and bool(sep)
+                    and re.fullmatch(r"(?:just now|\d+ ?[a-z]{1,3}) " + re.escape(title), last) is not None)
+
+        self.safe_to_act(start)
+        start = self.focused_field(start, search=True)
+        if sum(_named(label, title) for label, _ in start.side_chats) < 2:
+            raise MuseError("Muse changed its list of side chats. Check the original message.")
+        self.backend.search_id(start.search, code)
+        end, previous = self.until(8), None
+        while True:
+            screen = filtered()
+            if (screen.route, screen.thread_url, screen.chat) != origin:
+                raise MuseError("Muse changed chats during the search. Check the original message.")
+            hits = [row for row in screen.results if matches(row)]
+            if len(hits) > 1 or self.clock() >= end:
+                self.press(screen.clear_search, "Clear search")
+                raise MuseError("No unique tagged result. Open the original side chat in Muse and try again.")
+            if hits and hits[0].title == previous:
+                self.backend.press(hits[0])
+                break
+            previous = hits[0].title if hits else None
+            self.sleep(0.35)
+
+        end = self.until(8)
+        while True:
+            screen = filtered(opened=True)
+            if original(screen):
+                self.press(screen.clear_search, "Clear search")
+                break
+            if self.clock() >= end:
+                raise MuseError("Cannot verify the original message. Inspect the side chat in Muse.")
+            self.sleep(0.35)
+        screen = self.wait(original, 5, "Show the original side chat in Muse and clear the search.")
+        self.safe_to_act(screen, allow_busy=allow_busy)
+
     def open_job(self, title, tag, main=True, *, allow_busy=True):
         """Show the chat that holds the tagged message."""
         screen = self.ready(MuseError)
@@ -790,6 +885,12 @@ class Window:
             raise MuseError(str(exc)) from None
         self.origin = screen.chat or (None if screen.side_marker else "")
         if title and screen.row(title) is None:
+            if (not main and self.assistant and screen.search and not screen.search.value
+                    and (screen.route == "main" or screen.thread_url)
+                    and re.fullmatch(r"second-wind [a-f0-9]{8}", tag)
+                    and sum(_named(label, title) for label, _ in screen.side_chats) > 1):
+                self.find_repeated_title(screen, title, tag, allow_busy=allow_busy)
+                return
             raise MuseError("the side chat is missing or ambiguous. Open the chat with the original ID, then check again")
         self.show(title, allow_busy=allow_busy)
         self.wait(lambda s: replies_after(s.messages, tag) is not None, 15,
@@ -1129,16 +1230,30 @@ class Mac:
     def press(self, node):
         error = self.ax.AXUIElementPerformAction(node.ref, self._name("AXPress"))
         if error:
-            raise MuseError("Muse did not accept the press on %s (error %d)" % (node.label, error))
+            # A result button can contain part of a private prompt.
+            raise MuseError("Muse did not accept the selected control (error %d)" % error)
+
+    def search_id(self, node, code):
+        if (self.bundle != BUNDLE or not re.fullmatch("[0-9a-f]{8}", code)
+                or node.role != "AXTextField" or node.sub != "AXSearchField"
+                or node.label != "Search" or node.value):
+            raise MuseError("Cannot verify the empty side chat search field.")
+        self.set_value(node, code)
 
     def set_value(self, node, text):
+        # Recheck at the point of the write. A missing value does not
+        # mean the person left the field empty.
+        value = self._copy(node.ref, "AXValue")
+        if (not value or self.cf.CFGetTypeID(value) != self.cf.CFStringGetTypeID()
+                or self.cf.CFStringGetLength(value) or not self.has_focus(node)):
+            raise MuseError("Cannot verify an empty, focused field in Muse. No text was entered.")
         value = self._string(text)
         try:
             error = self.ax.AXUIElementSetAttributeValue(node.ref, self._name("AXValue"), value)
         finally:
             self.cf.CFRelease(value)
         if error:
-            raise MuseError("Muse did not accept text in its message box (error %d)" % error)
+            raise MuseError("Muse did not accept text in the selected field (error %d)" % error)
 
     def focus(self, node):
         true = ctypes.c_void_p.in_dll(self.cf, "kCFBooleanTrue")
