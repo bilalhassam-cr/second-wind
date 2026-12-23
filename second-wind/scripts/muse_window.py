@@ -22,6 +22,8 @@ import time
 
 
 BUNDLE = "com.meta.endo"
+THREAD_ROOT = "https://muse.ai/thread/"
+THREAD_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 # Controls the app draws round a message. They are not part of what was said.
 CHROME = frozenset(("React", "Reply", "More options", "Copy response", "Copy code", "Download code", "Try again"))
 # The assistant asking the person for permission: a Deny beside one of these.
@@ -430,15 +432,15 @@ def read_screen(root, *, search_id=None):
         return screen
     # Muse 20 exposes the current chat in the app's accessibility tree.
     # A blank composer alone also occurs on Main chat. Only retain a
-    # canonical thread link in memory, never a query, fragment or redirect.
+    # canonical thread address, never a query, fragment or redirect.
     page = pages[0].url.split("?", 1)[0].split("#", 1)[0].rstrip("/")
     if page == "https://muse.ai":
         screen.route = "main"
     elif page == "https://muse.ai/thread/new":
         screen.route = "new"
-    elif page.startswith("https://muse.ai/thread/"):
+    elif page.startswith(THREAD_ROOT):
         screen.route = "thread"
-        if re.fullmatch(r"https://muse\.ai/thread/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", page):
+        if THREAD_ID.fullmatch(page[len(THREAD_ROOT):]):
             screen.thread_url = page
     elif page.startswith(("http://", "https://")):
         screen.reason = "Muse is not showing a recognised chat page."
@@ -560,6 +562,7 @@ class Window:
         self.title = ""
         self.origin = None
         self.tag = None
+        self.thread_id = None
         self.leave_open = False
         self.deadline = None
 
@@ -918,12 +921,14 @@ class Window:
         return link
 
     def collect(self, tag, seen, deadline, checkpoint=lambda texts: None, patience=45,
-                last_digest=None, minimum=0):
+                last_digest=None, minimum=0, expected_link=None):
         """Wait for the reply. Returns (new texts, state): settled, waiting,
         retry, approval or moved. Texts already returned (seen) are not repeated.
         An open job with no sign of activity is still pending. A check of an
         already closed job (patience=0) may return immediately."""
         previous, fresh, started = None, [], self.clock()
+        self.thread_id = None
+        previous_url, observed = None, started
         longest = max(seen, minimum)
         self.reply_start = seen
         was_busy = self.saw_busy
@@ -939,6 +944,9 @@ class Window:
                 self.leave_open = True
                 raise MuseError("Muse is no longer showing the expected assistant. Check the chat in Muse.")
             mine = replies_after(screen.messages, tag)
+            if expected_link and mine is not None and screen.thread_url != expected_link:
+                self.leave_open = True
+                raise MuseError("Cannot verify the saved Muse conversation. Open the original side chat.")
             if tag in screen.retry_tags:
                 self.leave_open = True
                 return fresh, "retry"
@@ -975,7 +983,14 @@ class Window:
             # it asks for approval or carries on. With no reply at all, it is
             # given longer to start.
             elif now - changed >= QUIET_SECONDS and (fresh or self.saw_busy or mine):
+                # Search can stop finding the same ID later. Remember the
+                # address only across two quiet, tagged reads of this turn.
+                if (self.assistant and screen.thread_url and screen.thread_url == previous_url
+                        and now - observed >= 0.35 and not screen.draft):
+                    self.thread_id = screen.thread_url[len(THREAD_ROOT):]
                 return fresh, "settled"
+            previous_url = screen.thread_url if not screen.busy and not screen.draft else None
+            observed = now
             previous, was_busy = mine, screen.busy
             if now >= deadline:
                 return fresh, "waiting"

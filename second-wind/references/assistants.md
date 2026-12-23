@@ -66,10 +66,17 @@ second send.
 
 ### Find the conversation in a browser
 
-Run `"$SW" muse link` with the Mac app available. Second Wind can briefly
-switch to the last tracked side chat. It checks the pinned assistant, the
-original message tag and the app's address twice before printing a link.
-Open it in a browser signed in to the same Muse account. Keep it private.
+Run `"$SW" muse link` with the Mac app available. Open the private link
+in a browser signed in to the same Muse account.
+
+Muse search can miss an older message. When a reply settles, Second Wind
+checks that two views of the original tagged turn show the same thread
+address. It saves the conversation ID in the local mode-600 receipt for
+that account, assistant and message. It discards query parameters and
+fragments. `link` checks the assistant in the app before returning the saved
+address. This works even if the chat was renamed. Without a saved ID,
+Second Wind can briefly switch chats to verify the tagged message and
+address in the app.
 
 The command sends nothing and leaves pending replies for `muse check`.
 Main chat has no separate thread link. Older clients that hide the address
@@ -85,7 +92,9 @@ and clears its own search. A draft or an existing search stops the lookup.
 If the title changed or the match is unclear, open the original chat in
 Muse. Search Side chats for the ID inside `[second-wind 1234abcd]` in your
 request, using your own ID in place of `1234abcd`. Open the result that
-starts with the tag, clear the search and run the command again.
+starts with the tag, clear the search and run the command again. If search
+returns nothing, use the original side chat in the Mac app. `check` needs
+the live conversation to collect a reply, even with a saved address.
 
 ### Send once and collect later
 

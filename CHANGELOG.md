@@ -2,6 +2,11 @@
 
 ## 2.0.6 · 23 December 2026
 
+* Muse search can lose a message it found earlier. When a reply settles,
+  Second Wind saves the conversation ID in the private receipt after two
+  matching views of the tagged turn. `muse link` checks the pinned assistant
+  and can return the address without switching chats. `muse check` still
+  reads the live conversation.
 * When Muse repeats a side chat title, `muse link` and `muse check` can
   use the short message ID in the app's sidebar search. Second Wind checks
   the original user message in the matching chat before returning a link

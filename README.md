@@ -168,8 +168,10 @@ and a unique ID. This uses Muse allowance. For a late reply, run
 `./wind muse check` instead of sending another test.
 
 To find the conversation in your browser, run `./wind muse link`. It prints
-the private link after checking the assistant and the original message
-in the Mac app. Open it in the same Muse account. Nothing is sent.
+the private link after checking the assistant in the Mac app. When a
+reply settles, Second Wind can save the verified conversation ID in
+your local receipt. That lets you find the chat even if Muse search
+misses it. Open the link in the same Muse account. Nothing is sent.
 If Muse is still loading side chats, the command can wait up to 150 seconds.
 Use `./wind muse doctor` for an immediate window check.
 If several side chats have the same title, Second Wind can search Muse

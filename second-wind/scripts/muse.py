@@ -92,6 +92,31 @@ def read_state(path):
     raise sw.WindError(f"Cannot verify Muse state at {path}. Inspect the chat before sending. File left intact.")
 
 
+def thread_receipt(state, profile, thread_id):
+    # Keep the ID local to this turn, account and pinned assistant. Detect
+    # stale or mixed receipts without putting the name in the job record.
+    scope = [profile["_role"], profile["assistant"], state["tag"], thread_id]
+    return {"id": thread_id, "scope": muse_window.fingerprint(json.dumps(scope))}
+
+
+def remember_thread(window, state, profile):
+    if (window.thread_id and state.get("confirmed") is True and state.get("main") is False
+            and profile.get("assistant") and "thread" not in state):
+        state["thread"] = thread_receipt(state, profile, window.thread_id)
+
+
+def saved_link(state, profile):
+    if "thread" not in state:
+        return None
+    record = state["thread"]
+    key = record.get("id") if isinstance(record, dict) else None
+    if (not isinstance(key, str) or not muse_window.THREAD_ID.fullmatch(key)
+            or not profile.get("assistant") or record != thread_receipt(state, profile, key)):
+        raise sw.WindError("Cannot verify the saved Muse conversation for this account. "
+                           "Check the assistant and the original chat in Muse.")
+    return muse_window.THREAD_ROOT + key
+
+
 def test_message(code):
     return (f"Second Wind connection check {code}. Do not use tools or take actions. "
             f"Reply with exactly OK {code}")
@@ -286,6 +311,8 @@ def run(args, config, profile, *, connection_test=False):
                     # Leave the time allowed for a test reply unchanged.
                     window.deadline = window.until(30)
                 texts, outcome = window.collect(tag, 0, window.deadline, checkpoint, minimum=len(state["unread"]))
+                if outcome == "settled":
+                    remember_thread(window, state, profile)
                 state["retry_notice"] = outcome == "retry"
         except muse_window.NotSent as exc:
             if phase == "sending":
@@ -377,6 +404,7 @@ def check(args):
     if not spot.exists():
         raise sw.WindError("nothing has been sent from this account; use read for the recent conversation")
     state = read_state(spot)
+    expected_link = saved_link(state, profile)
     window, outcome, diagnostics, interrupted = None, "error", "", False
     with Signals() as signals:
         try:
@@ -399,7 +427,7 @@ def check(args):
             # given time to start.
             _, outcome = window.collect(state["tag"], seen, window.clock() + args.wait, checkpoint,
                                         patience=45 if state.get("open") else 0, last_digest=state.get("last_digest"),
-                                        minimum=seen + len(state["unread"]))
+                                        minimum=seen + len(state["unread"]), expected_link=expected_link)
         except KeyboardInterrupt:
             interrupted, diagnostics = True, "Interrupted.\n"
         except Exception as exc:
@@ -443,6 +471,7 @@ def check(args):
                 if window:
                     state["saw_busy"] = window.saw_busy
                 if outcome == "settled":
+                    remember_thread(window, state, profile)
                     state["open"] = False
                 sw.save_grokbot_state(spot, state)
         except (Exception, KeyboardInterrupt) as exc:
@@ -563,7 +592,18 @@ def _command(args):
                                + " to locate the message. Do not resend.")
         if not profile.get("assistant"):
             raise sw.WindError("Set the assistant name with muse setup before looking up a link.")
+        link = saved_link(state, profile)
         window = open_window(profile)
+        if link:
+            # Verify the current assistant without searching, changing chats
+            # or recording any new activity against the original message.
+            screen = window.ready(muse_window.MuseError)
+            window.safe_to_act(screen)
+            if (screen.thread_url != link and
+                    muse_window.replies_after(screen.messages, state["tag"]) is not None):
+                raise sw.WindError("The visible conversation differs from the saved Muse link.")
+            print(link)
+            return 0
         try:
             link = window.job_link(state["title"], state["tag"])
         finally:

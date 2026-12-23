@@ -116,8 +116,9 @@ message. A workspace path alone does not give a remote bot access to files.
   `run muse --review --prompt-file PATH --detach` waits for a visible prompt.
   Collect with `muse check --wait 30`. Only the user may allow or deny an
   approval in Muse. `muse draft --prompt-file PATH` prepares local text.
-  If the user wants to see the side chat, `muse link` verifies the original
-  message and prints a private link. Keep it out of shared logs and reports.
+  If the user wants to see the side chat, `muse link` checks the assistant
+  and prints a private link from the verified receipt or the live tagged
+  message. Keep it out of shared logs and reports.
   For repeated titles, `link` and `check` can search Side chats by message
   ID. Leave existing searches alone. If a match is uncertain, have the
   user show the tagged message before trying to read it again.

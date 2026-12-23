@@ -140,7 +140,10 @@ Do not "simplify" these away; each cost real debugging time.
   when the caller targets a different field. Recheck focus and emptiness
   before writing. For repeated side chat titles, only the generated ID
   may enter an empty sidebar search. A result snippet can help navigate.
-  Always verify the tagged user turn in the open conversation.
+  Always verify the tagged user turn in the open conversation. Store a
+  thread ID only after two matching reads of a settled side chat. Keep it
+  in the private receipt, scoped to the account, assistant and message.
+  A saved link cannot confirm a new reply.
 - Muse adds notes to a name in its side list: "Unread updates", an age such as
   "1m" and "More thread actions". "Main chat" takes them too, and for an hour
   on 17 December 2026 the chat read as an unknown screen because of it.

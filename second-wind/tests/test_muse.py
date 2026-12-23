@@ -1231,6 +1231,141 @@ class RunnerTests(unittest.TestCase):
     def state(self):
         return json.loads(next(self.home.glob('muse-*.json')).read_text())
 
+    def native_address(self, address=None):
+        draw = self.app.tree
+
+        def with_url(**opts):
+            root = draw(**opts)
+            page = next(n for n in root.walk() if n.role == 'AXWebArea')
+            chat = self.app.chats[self.app.current]
+            page.url = 'https://muse.ai/'
+            if self.app.current:
+                page.url = 'https://muse.ai/thread/new'
+                if chat['messages']:
+                    page.url = address() if address else self.thread + '?private=test#part'
+            return root
+
+        self.app.tree = with_url
+
+    def test_settled_send_remembers_only_the_verified_thread_id(self):
+        self.native_address()
+        self.assertEqual(self.run_job('--review')[0], 0)
+        self.app.chats[1]['name'] = 'Job 2'
+        self.app.actions.clear()
+        saved = self.state()
+        self.assertEqual(saved['thread']['id'], self.thread.split('/')[-1])
+        self.assertEqual(self.cli('muse', 'link'), (0, self.thread + '\n', ''))
+        self.assertEqual(self.state(), saved)
+        self.assertEqual(self.app.actions, [])
+        spot = next(self.home.glob('muse-*.json'))
+        self.assertEqual(spot.stat().st_mode & 0o777, 0o600)
+        for path in self.home.rglob('*'):
+            if path.is_file():
+                self.assertNotIn(b'private=test', path.read_bytes())
+                self.assertNotIn(self.thread.encode(), path.read_bytes())
+                if path != spot:
+                    self.assertNotIn(saved['thread']['id'].encode(), path.read_bytes())
+        for action in ('doctor', 'screen', 'test'):
+            self.assertNotIn(saved['thread']['id'], str(self.cli('muse', action)))
+
+    def test_stored_link_protects_drafts_and_rechecks_pinned_assistant(self):
+        self.native_address()
+        self.assertEqual(self.run_job('--review')[0], 0)
+        self.assertIn('thread', self.state())
+        self.app.actions.clear()
+        for attr, value in (('draft', 'keep'), ('approval', True), ('busy', True),
+                            ('used', True), ('assistant', 'Unexpected')):
+            previous = getattr(self.app, attr)
+            setattr(self.app, attr, value)
+            code, out, err = self.cli('muse', 'link')
+            self.assertNotEqual(code, 0, attr)
+            self.assertEqual(out, '')
+            self.assertNotIn(self.thread, err)
+            self.assertEqual(getattr(self.app, attr), value)
+            setattr(self.app, attr, previous)
+        self.assertEqual(self.app.actions, [])
+
+    def test_stored_link_rejects_another_tag_or_profile_and_malformed_ids(self):
+        self.native_address()
+        self.assertEqual(self.run_job('--review')[0], 0)
+        self.app.actions.clear()
+        spot = next(self.home.glob('muse-*.json'))
+        saved = self.state()
+        other = saved['tag'][:-1] + ('1' if saved['tag'][-1] == '0' else '0')
+        for change in ({'tag': other}, {'confirmed': False}, {'main': True},
+                       {'thread': 'private'}, {'thread': None}, {'thread': {}},
+                       {'thread': dict(saved['thread'], id=self.thread + '?private')},
+                       {'thread': dict(saved['thread'], id='00000000-0000-0000-0000-000000000000')}):
+            spot.write_text(json.dumps(dict(saved, **change)))
+            code, out, err = self.cli('muse', 'link')
+            self.assertNotEqual(code, 0)
+            self.assertEqual(out, '')
+            self.assertNotIn(self.thread, err)
+        spot.write_text(json.dumps(saved))
+        config = self.home / 'config.json'
+        cfg = json.loads(config.read_text())
+        cfg['accounts']['muse']['assistant'] = self.app.assistant = 'Someone else'
+        config.write_text(json.dumps(cfg))
+        self.assertNotEqual(self.cli('muse', 'link')[0], 0)
+        self.assertEqual(self.app.actions, [])
+
+    def test_a_tag_in_another_thread_cannot_replace_the_link_or_supply_a_reply(self):
+        page = [self.thread]
+        self.native_address(lambda: page[0])
+        self.assertEqual(self.run_job('--review')[0], 0)
+        before = self.state()
+        self.app.current = 2
+        self.app.chats[2]['messages'].append(('assistant', 'Unrelated text'))
+        page[0] = self.thread[:-1] + '0'
+        self.app.actions.clear()
+        for command in ('link', 'check'):
+            code, out, err = self.cli('muse', command)
+            self.assertNotEqual(code, 0)
+            self.assertEqual(out, '')
+            self.assertNotIn('Unrelated text', err)
+            self.assertNotIn(self.thread, err)
+            self.assertEqual(self.state(), before)
+        self.assertEqual(self.app.actions, [])
+
+    def test_a_receipt_for_one_profile_cannot_be_reused_under_another_name(self):
+        self.native_address()
+        self.assertEqual(self.run_job('--review')[0], 0)
+        config = self.home / 'config.json'
+        cfg = json.loads(config.read_text())
+        cfg['accounts']['alternate'] = dict(cfg['accounts']['muse'], label='Alternate')
+        config.write_text(json.dumps(cfg))
+        copy = muse.state_path({'_role': 'alternate'})
+        copy.write_text(json.dumps(self.state()))
+        self.app.actions.clear()
+        for command in ('link', 'check'):
+            code, out, err = self.cli('muse', command, '--account', 'alternate')
+            self.assertNotEqual(code, 0)
+            self.assertNotIn(self.thread, out + err)
+        self.assertEqual(self.app.actions, [])
+
+    def test_a_moving_address_is_not_retained_and_main_chat_has_no_address(self):
+        changed = iter([self.thread, self.thread[:-1] + '0'] * 100)
+        self.native_address(lambda: next(changed))
+        self.assertEqual(self.run_job('--review')[0], 0)
+        self.assertNotIn('thread', self.state())
+        self.app = FakeApp()
+        self.native_address()
+        self.assertEqual(self.run_job('--review', '--main-chat')[0], 0)
+        self.assertNotIn('thread', self.state())
+
+    def test_only_collecting_a_detached_reply_retains_the_verified_link(self):
+        self.native_address()
+        self.assertEqual(self.run_job('--review', '--detach')[0], 0)
+        self.assertNotIn('thread', self.state())
+        self.assertEqual(self.cli('muse', 'check')[0], 0)
+        self.assertIn('thread', self.state())
+        self.app.chats[2]['name'] = 'Renamed'
+        self.app.actions.clear()
+        self.assertEqual(self.cli('muse', 'link'), (0, self.thread + '\n', ''))
+        self.assertEqual(self.app.actions, [])
+        self.assertNotEqual(self.cli('muse', 'check')[0], 0)
+        self.assertEqual(self.state()['unread'], [])
+
     def link_fixture(self):
         self.assertEqual(self.run_job('--review')[0], 0)
         self.app.actions.clear()
