@@ -1,5 +1,28 @@
 # Changelog
 
+## 2.0.1 · 23 December 2026
+
+* Muse recognises the assistant header in 18.2, retries incomplete screen
+  reads without repeating actions and waits for restored drafts. A retry
+  notice leaves the original request pending. A visible message does not
+  establish that the assistant replied.
+* New Muse profiles still start in a side chat. A pinned assistant can use
+  a [saved chat preference](second-wind/references/assistants.md#send-once-and-collect-later).
+  Check the destination with `run --dry-run`. No automatic fallback sends
+  a request into another conversation.
+* Grok CLI distinguishes a confirmed subscription sign-in from a matched
+  email address. Status reports assistant identity and delivery problems
+  separately. On macOS, `grokbot doctor --desktop` checks the visible bot,
+  message box and usage notices without requesting the chat history.
+* Grok Bot can request a [direct desktop review](second-wind/references/bot-bridge.md#use-a-direct-desktop-review)
+  from Claude or Codex. Existing users can check their policy with
+  `bridge local --check`. New users can choose `bridge setup --local-only`.
+  No bot API key or service is needed for a direct review. Local and polling
+  sessions stay separate and share protection against duplicate requests.
+* An updated polling worker pauses when the saved conversation route returns
+  HTTP 404. Check `bridge status` before updating a worker. Installing this
+  release alone leaves an already running worker on its current copy.
+
 ## 2.0.0 · 22 December 2026
 
 ### Start here
