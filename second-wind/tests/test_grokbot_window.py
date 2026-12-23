@@ -68,6 +68,14 @@ class DesktopDoctor(unittest.TestCase):
         self.assertEqual(self.inspect()[0], "LIMIT")
         self.assertIn("Draft protected", self.inspect()[1])
 
+    def test_only_a_reset_button_inside_the_limit_banner_is_reported(self):
+        self.group.children.append(self.notice)
+        self.log.children.append(node("AXButton", "Use reset"))
+        self.assertNotIn("offers a usage reset", self.inspect()[1])
+        self.notice.children.append(node("AXButton", "Use Reset"))
+        self.assertIn("offers a usage reset", self.inspect()[1])
+        self.assertEqual(self.inspect()[0], "LIMIT")
+
     def test_unfamiliar_notice_active_task_or_approval_is_never_ready(self):
         for control in (node("AXButton", "Allow"), node("AXButton", "Stop"), node("AXSheet"),
                         node("AXMenuItem"), node(sub="AXApplicationStatus"), node(sub="AXDialog")):

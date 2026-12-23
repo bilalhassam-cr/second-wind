@@ -224,6 +224,10 @@ cd second-wind &amp;&amp;
         <p><strong>Muse</strong> &nbsp; Open the intended chat on your Mac and run <code>./wind muse doctor</code>.
           Finish any draft first. If a request is pending, wait for its caller to finish and use
           <code>./wind muse check</code> to collect a late reply. A retry notice needs your attention.</p>
+        <p>Once you have set the assistant name, <code>./wind muse test</code> previews a connection check.
+          Add <code>--send</code> only for a live test. It uses Muse allowance and checks the reply ID in a new side chat.
+          If the sidebar keeps loading, check the same assistant at <a href="https://muse.ai/">Muse on the web</a>
+          and return to the Mac app. Leave any pending message in its original chat.</p>
         <p><strong>Grok Bot</strong> &nbsp; Replace the example name in
           <code>./wind grokbot doctor --desktop --bot "Assistant"</code>.
           On Mac this checks the visible chat, draft and usage limit without sending anything.</p>
@@ -293,7 +297,7 @@ cd second-wind &amp;&amp;
       : bot ? "Review the draft." : "Check the preview."
     byId("next").textContent = upgrade
       ? "If prompted to upgrade an older configuration, run ./wind upgrade-config --dry-run first. Check sign-ins with ./wind status."
-      : muse ? "Use muse setup with the exact assistant name to connect it. If blocked, use muse draft for a manual review."
+      : muse ? 'Run ./wind muse setup --assistant "Name" with the exact name in the app. Preview a connection check with ./wind muse test.'
       : bot ? "Open the link in Grok Bot. Check the recipient and message before sending. Replies stay in the app."
       : "Confirm the account. For a real task, use the installed launcher from your project and supply a prompt file."
     byId("copy-label").textContent = "Copy commands"

@@ -40,9 +40,25 @@ portrait label in Muse 18. With a generic portrait in Muse 18.2 it checks
 the adjacent assistant header. A redraw discards the incomplete snapshot.
 Only the read can repeat. A matched assistant and a protected draft appear
 together in status, and the draft still blocks sending.
+On Muse 20, doctor can show both the currently visible chat and the
+destination for the next request. The bridge checks the destination before
+typing and before sending. It keeps the private chat address out of reports.
 The bridge uses macOS Accessibility and leaves your
 clipboard alone. Changes to the app layout, labels or language can stop it.
 You need a live, unlocked desktop. Avoid interacting with Muse during a handoff.
+
+### Verify the connection
+
+After setup, run `"$SW" muse test` to preview the check offline. The preview
+shows the selected assistant and the request for an exact reply. Only run
+`"$SW" muse test --send` if you want a real check. It uses Muse allowance
+and always opens a fresh side chat, even with a saved Main chat preference.
+It sends a fixed message with a random ID and no workspace content.
+
+The expected reply is `OK` followed by that ID. A mismatch returns exit 4
+without printing the unexpected text. A late reply can still be verified
+with `"$SW" muse check --wait 30`. Keep the original chat and avoid a
+second send. If two titles match, open the one with the original ID yourself.
 
 ### Send once and collect later
 
@@ -52,7 +68,7 @@ choose **one** way to send. Running both sends two tasks.
 | Goal | Command |
 | --- | --- |
 | Wait for the reply | `"$SW" run muse --review --prompt-file task.txt --timeout 120` |
-| Return after delivery | `"$SW" run muse --review --prompt-file task.txt --detach` |
+| Return when the prompt appears | `"$SW" run muse --review --prompt-file task.txt --detach` |
 | Collect the last reply without sending | `"$SW" muse check --wait 30` |
 | Inspect the chat currently on screen | `"$SW" muse read --last 5` |
 | Prepare a manual review message | `"$SW" muse draft --prompt-file task.txt` |
@@ -90,6 +106,9 @@ in Muse before checking again.
   A cached name and earlier messages can still appear. Wait for both chat
   buttons. If they stay missing, check the app connection and confirm
   you can see the same assistant on the [official website](https://muse.ai/).
+  Sign in with the existing account. Return to the Mac app and check whether
+  the latest messages and side chats have synced. Run `muse doctor` again.
+  Web chat and the desktop bridge can recover at different times.
   Do not open a new account or duplicate a pending message.
 * **Approval requested** means only you can allow or deny the action. Return
   to `muse check` afterwards. The bridge never answers an approval card.
@@ -103,8 +122,8 @@ in Muse before checking again.
   the conversation. It refuses to discard unread replies. It does not cancel
   work in Muse. Only use it when you intend to stop following that job.
 
-For multiple configured assistants, name the account before the action,
-for example `"$SW" muse studio check --wait 30`. Only one caller may operate
+For multiple configured assistants, use `"$SW" muse studio check --wait 30`
+or `"$SW" muse check --account studio --wait 30`. Only one caller may operate
 the Muse window at a time.
 
 ## Grok Bot
@@ -123,7 +142,8 @@ With a configured default bot, omit `--bot` to check that name. The
 explicit name also works without legacy setup. `VISIBLE` means the bot
 name matched and the message box was empty. Check the account yourself
 before sending a draft. `LIMIT` reports the app's weekly cap and, where
-recognised, its local reset time. Wait for the reset and check again.
+recognised, its local reset time. The doctor reports a usage reset button
+if one appears in the banner and never uses it. Wait for the reset and check again.
 `BLOCKED` leaves any existing draft or approval untouched. All three
 results concern the desktop app alone. The API and CLI have separate
 checks. See [Electron accessibility](https://www.electronjs.org/docs/latest/tutorial/accessibility).

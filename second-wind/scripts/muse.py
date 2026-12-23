@@ -14,6 +14,7 @@ import secrets
 import signal
 import sys
 import time
+from types import SimpleNamespace
 
 import second_wind as sw
 import muse_window
@@ -22,10 +23,10 @@ import muse_window
 WAITING = {
     "retry": "Muse showed Try again for this message. Delivery may have failed. "
              "Inspect the conversation. Never resend automatically.\n",
-    "approval": "Delivered. Muse is waiting for your approval in its window: allow or deny it there, "
+    "approval": "Muse is waiting for your approval in its window. Allow or deny it there, "
                 "then collect with check; never resend.\n",
-    "moved": "Delivered. Muse was moved to another chat before the reply was read. Collect with check; never resend.\n",
-    "waiting": "Delivered. Collect with check; never resend.\n",
+    "moved": "Muse moved to another chat before the reply was read. Collect with check; never resend.\n",
+    "waiting": "Message visible in Muse. Collect with check; never resend.\n",
 }
 
 
@@ -78,6 +79,7 @@ def read_state(path):
     try:
         state = json.loads(path.read_text())
         if (isinstance(state, dict) and isinstance(state.get("open"), bool)
+                and isinstance(state.get("connection_test", False), bool)
                 and isinstance(state.get("title"), str) and isinstance(state.get("workspace"), str)
                 and isinstance(state.get("tag"), str) and re.fullmatch(r"second-wind [a-f0-9]{8}", state["tag"])
                 and type(state.get("seen")) is int and state["seen"] >= 0
@@ -88,11 +90,32 @@ def read_state(path):
     raise sw.WindError(f"Cannot verify Muse state at {path}. Inspect the chat before sending. File left intact.")
 
 
-def prepare_prompt(text, mode):
+def test_message(code):
+    return (f"Second Wind connection check {code}. Do not use tools or take actions. "
+            f"Reply with exactly OK {code}")
+
+
+def prepare_prompt(text, mode, *, connection_test=False):
     tag = "second-wind " + secrets.token_hex(4)
+    if connection_test:
+        text = test_message(tag.split()[-1])
     restriction = ("Report only. Do not send, post, buy, delete, contact anyone or change anything.\n\n"
                    if mode == "review" else "\n")
     return tag, "[" + tag + "]\n" + restriction + text
+
+
+def checked_reply(state, outcome, output, code, delivery):
+    """Only a settled, exact response proves the live test. Hide unrelated text."""
+    if not state or not state.get("connection_test"):
+        return output, code, delivery
+    if outcome != "settled" or code not in (0, 4):
+        return "", code, delivery
+    if not output and not state["open"]:
+        return "", code, delivery
+    expected = "OK " + state["tag"].split()[-1]
+    if output.strip() == expected:
+        return expected, 0, "Verified the matching reply in a new Muse side chat.\n"
+    return "", 4, "Muse did not return the exact check ID. Inspect the original chat. Never resend automatically.\n"
 
 
 def mark_read(state):
@@ -133,7 +156,7 @@ def doctor(args):
             print(f"PENDING  [{state['tag']}] {hint}")
             return 3
     try:
-        inspect_window(profile)
+        screen = inspect_window(profile)
     except sw.DeliveryBlocked as exc:
         print("BLOCKED  " + str(exc))
         return 3
@@ -147,6 +170,9 @@ def doctor(args):
         chat = "main chat" if profile.get("default_chat") == "main" else "new side chat"
         print(f"READY  Muse chat and assistant matched. Default destination: {chat}." if profile.get("assistant") else
               "AUTH  Muse chat is visible. No assistant name is pinned.")
+    if screen.route:
+        label = {"main": "Main chat", "new": "new side chat", "thread": "existing side chat"}[screen.route]
+        print("Visible now: " + label + ".")
     return 0
 
 
@@ -189,7 +215,7 @@ class Signals:
         signal.signal(signal.SIGTERM, self.previous[1])
 
 
-def run(args, config, profile):
+def run(args, config, profile, *, connection_test=False):
     phase, interrupted, outcome = "before", False, "waiting"
     window = state = path = None
     diagnostics, texts = "", []
@@ -200,14 +226,14 @@ def run(args, config, profile):
             workspace = Path(args.workspace).expanduser().resolve()
             if not workspace.is_dir():
                 raise sw.WindError("workspace is not a directory")
-            prompt = sw.read_prompt(args.prompt_file)
+            prompt = "" if connection_test else sw.read_prompt(args.prompt_file)
             timeout = args.timeout if args.timeout is not None else int(config.get("timeout_seconds", 7200))
             if timeout <= 0:
                 raise sw.WindError("timeout must be a positive number of seconds")
             mode = "work" if args.work else "review"
             # The tag is how the message is found again on the screen, by this
             # run and by a later check.
-            tag, prompt = prepare_prompt(prompt, mode)
+            tag, prompt = prepare_prompt(prompt, mode, connection_test=connection_test)
             if mode == "review":
                 diagnostics = "Review restriction is an instruction only, not enforced on the assistant.\n"
             spot = state_path(profile)
@@ -223,6 +249,8 @@ def run(args, config, profile):
             path = record
             state = {"tag": tag, "title": "", "main": bool(args.main_chat), "seen": 0,
                      "workspace": str(workspace), "mode": mode, "unread": [], "open": False, "confirmed": False}
+            if connection_test:
+                state["connection_test"] = True
             window = open_window(profile)
             window.deadline = window.clock() + timeout
 
@@ -274,16 +302,17 @@ def run(args, config, profile):
             code, delivery = (130 if interrupted else 124), ("The message may have been delivered. "
                                                              "Collect with check; never resend.\n")
         elif interrupted:
-            code, delivery = 130, "Delivered. Collect with check; never resend.\n"
+            code, delivery = 130, WAITING["waiting"]
         elif outcome == "detached":
-            code, delivery = 0, (f"Delivered [{tag}]. Reply pending. Run {sw.remote_action(config, profile, 'check')}. "
+            code, delivery = 0, (f"Message visible [{tag}]. Reply pending. Run {sw.remote_action(config, profile, 'check')}. "
                                  "Never resend.\n")
         elif outcome == "settled" and output.strip():
             code, delivery = 0, ""
         elif outcome == "settled":
-            code, delivery = 4, "Delivered; the assistant finished without replying. Never resend.\n"
+            code, delivery = 4, "The assistant finished without replying. Never resend.\n"
         else:
             code, delivery = 124, WAITING[outcome]
+        output, code, delivery = checked_reply(state, outcome, output, code, delivery)
         result = ("unsent" if phase == "before" else "uncertain" if phase == "sending" else
                   "complete" if outcome == "settled" else "pending")
         try:
@@ -301,7 +330,7 @@ def run(args, config, profile):
                     if window and window.title:
                         state["title"] = window.title
                     state["saw_busy"] = window.saw_busy
-                    if not interrupted and not args.detach:
+                    if not interrupted and not args.detach and (not connection_test or outcome == "settled"):
                         mark_read(state)
                     if result in ("complete", "unsent"):
                         state["open"] = False
@@ -313,7 +342,7 @@ def run(args, config, profile):
             if phase == "sending":
                 code, delivery = 124, "Delivery uncertain. Collect with check. Never resend.\n"
             elif phase == "after":
-                code, delivery = 124, "Delivered. Collect with check; never resend.\n"
+                code, delivery = 124, WAITING["waiting"]
         print(delivery, file=sys.stderr, end="")
         return code
 
@@ -372,7 +401,7 @@ def check(args):
         # The saved replies belong to the earlier assistant. If the identity
         # or chat cannot be verified, leave them private and recoverable.
         output = "\n\n".join(state["unread"]) if outcome != "error" and not interrupted else ""
-        previous = ("the earlier message was delivered" if state.get("confirmed") else "delivery still unconfirmed")
+        previous = ("the earlier message was visible in Muse" if state.get("confirmed") else "delivery still unconfirmed")
         if interrupted:
             code, delivery = 130, previous + ". Check again. Never resend.\n"
         elif outcome == "settled":
@@ -383,14 +412,15 @@ def check(args):
             code, delivery = 124, ("more may follow; check again; never resend\n" if output else
                                    "still working, nothing new yet; check again later; never resend\n")
         else:
-            code, delivery = 124, WAITING[outcome].replace("Delivered. ", "")
+            code, delivery = 124, WAITING[outcome]
+        output, code, delivery = checked_reply(state, outcome, output, code, delivery)
         try:
             if window is not None:
                 try:
                     window.restore()
                 except Exception:
                     pass
-            if output or outcome == "error":
+            if output or outcome == "error" or (state.get("connection_test") and code == 4):
                 workspace = Path(state["workspace"])
                 path = sw.exchange_path(config, profile["_role"], workspace)
                 finish(config, profile, path, workspace, state.get("mode", "review"),
@@ -400,7 +430,8 @@ def check(args):
             elif diagnostics:
                 print(diagnostics.rstrip(), file=sys.stderr)
             if not interrupted and outcome != "error":
-                mark_read(state)
+                if not state.get("connection_test") or outcome == "settled":
+                    mark_read(state)
                 state["retry_notice"] = outcome == "retry"
                 if window:
                     state["saw_busy"] = window.saw_busy
@@ -410,12 +441,12 @@ def check(args):
         except (Exception, KeyboardInterrupt) as exc:
             print(str(exc), file=sys.stderr)
             code, delivery = 124, previous + ". Check again. Never resend.\n"
-        print(delivery, end="", file=sys.stderr if code else sys.stdout)
+        print(delivery, end="", file=sys.stderr if code or output else sys.stdout)
         return code
 
 
 def setup(args):
-    name = args.setup_account or args.account or "muse"
+    name = args.account or "muse"
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", name):
         raise sw.WindError("invalid account name")
     profile = {"kind": "muse", "label": args.label or "Muse"}
@@ -455,8 +486,37 @@ def setup(args):
     return 0
 
 
+def connection_check(args):
+    """Preview offline, or run one fixed review through the normal Muse safeguards."""
+    config, profile = pick(args)
+    if not profile.get("assistant"):
+        raise sw.WindError("pin the assistant name with muse setup --assistant NAME before testing")
+    if not args.send:
+        path = state_path(profile)
+        saved = read_state(path) if path.exists() else {}
+        if saved.get("open") or saved.get("unread"):
+            print(pending_hint(saved, sw.remote_action(config, profile, "check")))
+            return 3
+        print(f"Preview  {profile['_role']} · {profile['assistant']} · new side chat · review")
+        print(test_message("<random ID>"))
+        print("Nothing sent. After checking the assistant, use "
+              + sw.remote_action(config, profile, "test") + " --send for one live test. It uses Muse allowance.")
+        return 0
+    if not math.isfinite(args.wait) or args.wait <= 0:
+        raise sw.WindError("the live test needs a finite, positive --wait in seconds")
+    request = SimpleNamespace(account=profile["_role"], main_chat=False, work=False, detach=False,
+                              timeout=args.wait, model=None, effort=None, bot=None, workspace=".")
+    with sw.conversation_lock("muse-window", "Muse"):
+        return run(request, config, profile, connection_test=True)
+
+
 def command(args):
     try:
+        if args.send and args.action != "test":
+            raise sw.WindError("--send is only for muse test")
+        if args.action != "setup" and (args.assistant is not None or args.label is not None):
+            raise sw.WindError("--assistant and --label are only for muse setup")
+        args.account = sw.assistant_account(args)
         if args.default_chat and args.action != "setup":
             raise sw.WindError("--default-chat is only for muse setup")
         if args.action == "draft":
@@ -468,6 +528,8 @@ def command(args):
             raise sw.WindError("Only muse draft takes --prompt-file.")
         if args.action == "doctor":
             return doctor(args)
+        if args.action == "test":
+            return connection_check(args)
         with sw.conversation_lock("muse-window", "Muse"):
             return _command(args)
     except muse_window.MuseError as exc:
@@ -508,13 +570,15 @@ def _command(args):
 
 
 def add_parser(commands):
-    muse = commands.add_parser("muse", help="talk to the assistant in the Muse desktop app")
+    muse = commands.add_parser("muse", help="talk to the assistant in the Muse desktop app", allow_abbrev=False)
     muse.add_argument("account", nargs="?")
-    muse.add_argument("action", choices=("doctor", "draft", "read", "check", "drop", "screen", "setup"))
+    muse.add_argument("action", choices=("doctor", "test", "draft", "read", "check", "drop", "screen", "setup"))
+    muse.add_argument("--send", action="store_true",
+                      help="test only. Send one connection check in a new side chat. Without this flag test previews.")
     muse.add_argument("--prompt-file", help="draft: print a review prompt locally from a file or - for stdin")
     muse.add_argument("--last", type=int, default=10)
-    muse.add_argument("--wait", type=float, default=30)
-    muse.add_argument("--account", dest="setup_account")
+    muse.add_argument("--wait", type=float, default=30, help="check or test timeout in seconds (default 30)")
+    muse.add_argument("--account", action="append", dest="account_options", metavar="NAME")
     muse.add_argument("--assistant", help="the assistant's name as the app shows it; pins the account to it")
     muse.add_argument("--default-chat", choices=("side", "main"),
                       help="setup only. Save a preferred destination for this assistant. New profiles use side.")

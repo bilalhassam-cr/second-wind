@@ -75,6 +75,8 @@ def inspect_chat(root, expected):
                      for m in [RESET.match(n.value)] if m}
             if len(dates) == 1:
                 message += " Resets " + dates.pop() + " (app time)."
+            if any(n.role == "AXButton" and n.label in ("Use Reset", "Use reset") for n in alert.walk()):
+                message += " The app offers a usage reset. Only the account owner should decide whether to use it."
             return "LIMIT", message + (" Draft protected." if draft else "")
     if draft:
         return "BLOCKED", "The bot name matched. Draft protected. Finish it in Grok Bot first."

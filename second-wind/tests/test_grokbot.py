@@ -155,6 +155,17 @@ class GrokBotTests(unittest.TestCase):
         self.assertIn('Assistant, Research', result.stderr)
         self.assertEqual(self.calls, [])
 
+    def test_account_flag_never_falls_back_to_the_only_saved_bot(self):
+        for args in (('interrupt', '--account', 'missing'), ('drop', '--account', ''),
+                     ('team', 'read', '--account', 'missing'), ('doctor', '--account', 'team', '--account', 'missing')):
+            with self.subTest(args=args):
+                self.assertEqual(self.cli('grokbot', *args).returncode, 2)
+        self.assertEqual(self.calls, [])
+        self.config['accounts']['second'] = dict(self.config['accounts']['team'], bots=['Example'], default_bot='Example')
+        self.write_config()
+        self.assertEqual(self.cli('grokbot', 'bots', '--account', 'second').stdout.strip(), 'Example')
+        self.assertEqual(self.calls, [])
+
     def test_busy_sends_nothing_and_logs_failure(self):
         self.busy = True
         result = self.run_bot()

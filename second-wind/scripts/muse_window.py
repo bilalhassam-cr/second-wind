@@ -35,8 +35,9 @@ KNOWN = CHROME | frozenset((
     "Chat messages", "Message", "Send", "Stop", "Attach file", "Feed", "Ideas", "Goals", "Library",
     "Create a space", "Side chat options", "Loading side chats", "Resize panel", "Invite", "Dictate a message", "Call your assistant",
     "Allow", "Allow for this task", "Always allow", "Deny", "Close panel"))
-# What the app adds after a chat's name in the side list.
-NOTES = re.compile(r"(?: Unread updates)?(?: \d+ ?[a-z]{1,3})?(?: More thread actions)?")
+# Muse can append the age and actions as the row gains focus. Match only
+# complete suffixes, never an arbitrary continuation of the chat name.
+NOTES = re.compile(r"(?: Unread updates)?(?: just now| \d+ ?[a-z]{1,3})?(?: More thread actions)?")
 DIALOGS = frozenset(("AXApplicationDialog", "AXApplicationAlertDialog", "AXDialog", "AXSystemDialog"))
 SILENT = frozenset(("AXListMarker", "AXButton", "AXPopUpButton", "AXSlider", "AXImage"))
 IN_USE_SECONDS = 15
@@ -324,6 +325,7 @@ class Screen:
         self.composer = self.send = self.new_side_chat = self.main_chat = None
         self.draft = self.chat = ""
         self.side_marker = False
+        self.route = ""
         self.busy = self.approval = False
         self.side_chats, self.messages, self.names = [], [], set()
         self.retry_tags = set()
@@ -331,9 +333,8 @@ class Screen:
 
     def row(self, name):
         """The side chat called name, in the side list."""
-        exact = [node for title, node in self.side_chats if title == name]
-        loose = [node for title, node in self.side_chats if _named(title, name)]
-        matches = exact or loose
+        # A second row can have the same title but a different unread badge.
+        matches = [node for title, node in self.side_chats if _named(title, name)]
         return matches[0] if len(matches) == 1 else None
 
 
@@ -342,8 +343,16 @@ def assistant_names(outside, composer):
     avatars = [node for node in outside
                if node.role == "AXImage" and node.label == "Muse avatar"]
     if not avatars:
-        # Older builds name the assistant on its button or its portrait.
-        return {n.label for n in outside if n.role in ("AXButton", "AXImage") and n.label}
+        # Muse 17 and 18 put the name by the composer. Muse 20 can repeat
+        # the same button twice. A toolbar or navigation label is no pin.
+        for parent in outside:
+            if composer not in parent.children:
+                continue
+            controls = parent.children[parent.children.index(composer) + 1:]
+            names = {n.label for n in controls if n.role in ("AXButton", "AXImage")
+                     and n.label and (n.label == "Muse" or n.label not in KNOWN)}
+            return names if len(names) == 1 else set()
+        return set()
     if len(avatars) != 1:
         return set()
     # Muse 18.2 can put the name next to a generic portrait. Only trust the
@@ -406,6 +415,18 @@ def read_screen(root):
     if len(pages) != 1:
         screen.reason = "more than one page is open in Muse"
         return screen
+    # Muse 20 exposes the current chat in the app's accessibility tree.
+    # Keep only the type. A blank composer alone also occurs on Main chat.
+    page = pages[0].url.split("?", 1)[0].split("#", 1)[0].rstrip("/")
+    if page == "https://muse.ai":
+        screen.route = "main"
+    elif page == "https://muse.ai/thread/new":
+        screen.route = "new"
+    elif page.startswith("https://muse.ai/thread/"):
+        screen.route = "thread"
+    elif page.startswith(("http://", "https://")):
+        screen.reason = "Muse is not showing a recognised chat page."
+        return screen
     inside = list(pages[0].walk())
     logs = [n for n in inside if n.role == "AXGroup" and n.desc == "Chat messages"]
     navs = [n for n in inside if n.role == "AXGroup" and n.desc == "Side chats"]
@@ -440,7 +461,8 @@ def read_screen(root):
             screen.loading_chats = True
             screen.names = assistant_names(outside, screen.composer)
             screen.reason = ("Muse is still loading side chats. Wait for the Main chat and New side chat "
-                             "controls. If they stay missing, check the app connection.")
+                             "controls. If they stay missing, check the same assistant at https://muse.ai/ "
+                             "with your existing account, then return to the app. Never resend a pending message.")
             return screen
         # Unknown labels, including dialog titles, can contain names and file paths.
         screen.reason = "Muse is not showing the chat (no " + ", no ".join(missing) + ")."
@@ -449,7 +471,8 @@ def read_screen(root):
     screen.draft = screen.composer.value
     label = screen.composer.label
     screen.chat = label[len("Message in "):] if label.startswith("Message in ") else ""
-    screen.side_marker = any(n.role == "AXButton" and n.label == "Back to main chat" for n in outside)
+    screen.side_marker = screen.route in ("new", "thread") or any(
+        n.role == "AXButton" and n.label == "Back to main chat" for n in outside)
     buttons = [node for node in outside if node.role == "AXButton"]
     sends = [node for node in buttons if node.label == "Send"]
     screen.send = sends[0] if len(sends) == 1 else None
@@ -626,13 +649,14 @@ class Window:
             raise NotSent("there is an unsent draft in Muse's message box; send or clear it first")
         return screen
 
-    def empty_destination(self, main):
+    def empty_destination(self, main, *, require_route=False):
         """Allow time for Muse to restore a saved draft after changing chats."""
         previous, since = None, None
 
         def settled(screen):
             nonlocal previous, since
-            if screen.chat or (screen.side_marker if main else screen.messages):
+            wrong_route = (require_route or bool(screen.route)) and screen.route != ("main" if main else "new")
+            if wrong_route or screen.chat or (screen.side_marker if main else screen.messages):
                 previous, since = None, None
                 return False
             if screen.draft:
@@ -657,7 +681,9 @@ class Window:
             screen = self.free()
             self.safe_to_act(screen)
             self.before_action()
-            self.origin = screen.chat
+            # An untitled side chat cannot be restored by name. Do not
+            # switch to Main chat in its place.
+            self.origin = screen.chat or (None if screen.side_marker else "")
             self.tag = tag
             if main:
                 # An untitled side chat has the same composer label as
@@ -665,22 +691,23 @@ class Window:
                 self.press(screen.main_chat, "Main chat")
             else:
                 self.press(screen.new_side_chat, "New side chat")
-            screen = self.empty_destination(main)
+            screen = self.empty_destination(main, require_route=bool(screen.route))
             history = screen.messages
-            side_marker = screen.side_marker
+            destination = screen.side_marker, screen.route
             self.before_action()
             self.backend.set_value(screen.composer, text)
             screen = self.wait(lambda s: _same(s.draft, text) and s.send is not None, 10,
                                "the message could not be verified. Check the draft in Muse.")
             self.safe_to_act(screen, draft=text)
-            if screen.chat or screen.side_marker != side_marker or screen.messages != history:
+            if screen.chat or (screen.side_marker, screen.route) != destination or screen.messages != history:
                 raise NotSent("the conversation changed before Send. Check the draft in Muse.")
             sending()
             # Saving the recovery record can take long enough for the draft,
             # assistant or active conversation to change. Discard stale AX refs.
             screen = self.screen()
             self.safe_to_act(screen, draft=text)
-            if screen.chat or screen.side_marker != side_marker or screen.messages != history or screen.send is None:
+            if (screen.chat or (screen.side_marker, screen.route) != destination
+                    or screen.messages != history or screen.send is None):
                 raise NotSent("the conversation changed before Send. Check the draft in Muse.")
             self.before_action()
         except NotSent:
@@ -715,9 +742,9 @@ class Window:
             screen = self.free(20)
         except NotSent as exc:
             raise MuseError(str(exc)) from None
-        self.origin = screen.chat
+        self.origin = screen.chat or (None if screen.side_marker else "")
         if title and screen.row(title) is None:
-            raise MuseError("the side chat for the last job is not listed in Muse; open it there, then check again")
+            raise MuseError("the side chat is missing or ambiguous. Open the chat with the original ID, then check again")
         self.show(title)
         self.wait(lambda s: replies_after(s.messages, tag) is not None, 15,
                   "the chat for the last job did not open; open it in Muse, then check again")
@@ -1001,7 +1028,7 @@ class Mac:
                 # An unavailable attribute must not be mistaken for an empty draft.
                 raise Unrecognised("Muse did not expose the message box contents. Check the draft in Muse.")
             node = Node(role, self._text(sub), self._text(desc), self._text(title), self._text(value),
-                        self._text(url) if role == "AXLink" else "",
+                        self._text(url) if role == "AXLink" or (self.bundle == BUNDLE and role == "AXWebArea") else "",
                         self._span(frame) if role in ("AXStaticText", "AXLink") else "", element)
             if role == "AXMenuBar" or node.sub in skip_contents:
                 return node

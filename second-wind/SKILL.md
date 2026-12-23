@@ -106,12 +106,14 @@ message. A workspace path alone does not give a remote bot access to files.
 
 * **Muse**. Run `muse doctor` first. Respect macOS Accessibility decisions,
   existing drafts, busy windows, unexpected screens and approval cards.
+  `muse test` previews a connection check. Only use `muse test --send` for
+  an authorised live check. It consumes allowance in a fresh side chat.
   A new profile uses a fresh side chat. Check the preview for a saved
   preference. Use `--main-chat` or `--side-chat` for an explicit one-off
   choice. Only save `muse setup --default-chat main` on request because
   future handoffs share the main conversation. Never retry in another
   chat or press Try again on the user's behalf.
-  `run muse --review --prompt-file PATH --detach` waits for delivery only.
+  `run muse --review --prompt-file PATH --detach` waits for a visible prompt.
   Collect with `muse check --wait 30`. Only the user may allow or deny an
   approval in Muse. `muse draft --prompt-file PATH` prepares local text.
 * **Grok Bot**. Use `grokbot doctor --bot NAME`. A verified key alone does

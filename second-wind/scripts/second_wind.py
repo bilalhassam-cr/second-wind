@@ -893,6 +893,16 @@ def remote_action(config, profile, action):
     return f"{kind} {profile['_role']} {action}" if count > 1 else f"{kind} {action}"
 
 
+def assistant_account(args):
+    """An explicit account on a read, check or drop must never fall back to the default."""
+    names = ([args.account] if args.account is not None else []) + (args.account_options or [])
+    for name in names:
+        validate_name(name)
+    if len(set(names)) > 1:
+        raise WindError("specify only one assistant account")
+    return names[0] if names else None
+
+
 def preview_run(args, profile, config, workspace, mode, timeout, selected, level):
     kind = profile.get("kind", "claude")
     name = profile["_role"]
@@ -902,7 +912,7 @@ def preview_run(args, profile, config, workspace, mode, timeout, selected, level
     elif kind == "muse":
         chat = "main chat" if args.main_chat else "new side chat"
         if args.detach:
-            chat += " · return on delivery, collect with muse check"
+            chat += " · return when visible, collect with muse check"
         print(f"Muse  {profile.get('assistant') or 'assistant unpinned'} · {chat}")
     else:
         print(f"Workspace  {workspace}")
@@ -1484,7 +1494,7 @@ def grokbot_readiness(profile, bot):
 def grokbot_draft(args):
     """Official deep link. No key, no API, no automatic Send or polling."""
     from urllib.parse import quote, urlencode
-    if args.account or args.setup_account or args.bot:
+    if args.account or args.bot:
         raise WindError("a draft needs --primary or --bot-id from the app, not a legacy account or bot name")
     if not args.prompt_file or bool(args.bot_id) == bool(args.primary):
         raise WindError("draft needs --prompt-file and either --primary or --bot-id ID")
@@ -1789,6 +1799,7 @@ def check_grokbot(args):
 
 
 def command_grokbot(args):
+    args.account = assistant_account(args)
     if args.desktop:
         if args.action != "doctor":
             raise WindError("--desktop is only for grokbot doctor")
@@ -1799,7 +1810,6 @@ def command_grokbot(args):
     if args.action == "draft":
         return grokbot_draft(args)
     if args.action == "setup":
-        args.account = args.setup_account or args.account
         if not (args.key_env or args.key_file) or not args.bots:
             raise WindError("setup requires --key-env or --key-file, and --bots")
         name = args.account or "grokbot"
@@ -2058,7 +2068,7 @@ Use 'second-wind COMMAND --help' for options. A dry run sends nothing.""")
     chat.add_argument("--main-chat", action="store_true", help="Muse: use the main conversation for this task")
     chat.add_argument("--side-chat", action="store_true", help="Muse: use a new side chat for this task")
     run.add_argument("--detach", action="store_true",
-                     help="Muse: return on confirmed delivery. Collect the reply with muse check.")
+                     help="Muse: return when the prompt appears. Collect the reply with muse check.")
     run.add_argument("--model")
     run.add_argument("--effort", help="a thinking level supported by this account and model")
     run.add_argument("--timeout", type=int)
@@ -2094,7 +2104,7 @@ Use 'second-wind COMMAND --help' for options. A dry run sends nothing.""")
     grokbot.add_argument("--bot")
     grokbot.add_argument("--last", type=int, default=10)
     grokbot.add_argument("--wait", type=float, default=30)
-    grokbot.add_argument("--account", dest="setup_account")
+    grokbot.add_argument("--account", action="append", dest="account_options", metavar="NAME")
     keys = grokbot.add_mutually_exclusive_group()
     keys.add_argument("--key-env")
     keys.add_argument("--key-file")

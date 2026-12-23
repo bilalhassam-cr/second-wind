@@ -195,6 +195,22 @@ class ScreenTests(unittest.TestCase):
         self.assertIn('Juniper', screen.names)
         self.assertNotIn('Another assistant', screen.names)
 
+    def test_only_the_name_beside_the_composer_counts_in_muse_20(self):
+        page = next(n for n in self.root.walk() if n.role == 'AXWebArea')
+        footer = next(n for n in page.walk() if self.screen.composer in n.children)
+        page.children.append(node('AXButton', title='Different'))
+        footer.children.extend([node('AXButton', title='Juniper'), node('AXButton', title='Send')])
+        self.assertEqual(mw.read_screen(self.root).names, {'Juniper'})
+        footer.children.append(node('AXImage', title='Another name'))
+        self.assertFalse(mw.read_screen(self.root).names)
+
+    def test_a_navigation_control_cannot_impersonate_the_pinned_assistant(self):
+        portrait = next(n for n in self.root.walk() if n.label == 'Juniper')
+        portrait.title, portrait.desc = 'Someone else', 'Someone else'
+        page = next(n for n in self.root.walk() if n.role == 'AXWebArea')
+        page.children.insert(0, node('AXButton', title='Juniper'))
+        self.assertEqual(mw.read_screen(self.root).names, {'Someone else'})
+
     def new_header(self):
         page = next(n for n in self.root.walk() if n.role == 'AXWebArea')
         log = next(n for n in page.walk() if n.desc == 'Chat messages')
@@ -455,6 +471,68 @@ class WindowTests(unittest.TestCase):
             self.window.send('[second-wind aa] x', 'second-wind aa', main=True)
         self.assertEqual(self.app.actions, [('press', 'Main chat')])
 
+    def with_route(self, get_url):
+        draw = self.app.tree
+
+        def tree():
+            root = draw()
+            page = next(n for n in root.walk() if n.role == 'AXWebArea')
+            page.url = get_url()
+            return root
+
+        self.app.tree = tree
+
+    def test_muse_20_empty_main_or_existing_thread_cannot_receive_a_new_side_task(self):
+        for suffix in ('/', '/thread/example'):
+            app = FakeApp()
+            self.app = app
+            self.with_route(lambda: 'https://muse.ai' + suffix)
+            with self.assertRaises(mw.NotSent):
+                window(app).send('[second-wind aa] x', 'second-wind aa')
+            self.assertEqual(app.actions, [('press', 'New side chat')])
+
+    def test_muse_20_new_side_route_is_checked_up_to_the_send_button(self):
+        path = ['/thread/new?view=test']
+        self.with_route(lambda: 'https://muse.ai' + (path[0] if self.app.current else '/'))
+        with self.assertRaises(mw.NotSent):
+            self.window.send('[second-wind aa] x', 'second-wind aa',
+                             sending=lambda: path.__setitem__(0, '/thread/another'))
+        self.assertNotIn(('press', 'Send'), self.app.actions)
+        self.assertEqual(self.app.draft, '[second-wind aa] x')
+
+    def test_muse_20_route_cannot_disappear_on_navigation(self):
+        self.with_route(lambda: '' if self.app.current else 'https://muse.ai/')
+        with self.assertRaises(mw.NotSent):
+            self.window.send('[second-wind aa] x', 'second-wind aa')
+        self.assertEqual(self.app.actions, [('press', 'New side chat')])
+
+    def test_muse_20_unexpected_web_page_never_receives_the_prompt(self):
+        self.with_route(lambda: 'https://example.com/thread/new?private')
+        with self.assertRaisesRegex(mw.NotSent, 'recognised chat page') as caught:
+            self.window.send('[second-wind aa] x', 'second-wind aa')
+        self.assertNotIn('private', str(caught.exception))
+        self.assertEqual(self.app.actions, [])
+
+    def test_an_untitled_side_chat_is_not_restored_as_main(self):
+        self.app.chats.append(dict(name='', messages=[]))
+        self.app.current = 2
+        self.with_route(lambda: 'https://muse.ai/thread/new')
+        self.window.send('[second-wind aa] x', 'second-wind aa')
+        self.window.restore()
+        self.assertNotIn(('press', 'Main chat'), self.app.actions)
+
+    def test_muse_20_new_chat_can_become_a_named_thread_after_send(self):
+        def current():
+            if not self.app.current:
+                return 'https://muse.ai/'
+            sent = self.app.chats[self.app.current]['messages']
+            return 'https://muse.ai/thread/' + ('example' if sent else 'new')
+        self.with_route(current)
+        self.window.send('[second-wind aa] x', 'second-wind aa')
+        self.assertEqual(self.app.actions.count(('press', 'Send')), 1)
+        self.assertEqual(self.window.screen().route, 'thread')
+        self.assertNotIn('example', mw.tree_to_text(self.app.tree(), redact=True))
+
     def test_send_opens_a_side_chat_and_presses_send_only_once_the_text_is_in_the_box(self):
         marks = []
         self.window.send('[second-wind aa]\nhello', 'second-wind aa', sending=lambda: marks.append(list(self.app.actions)))
@@ -567,6 +645,33 @@ class WindowTests(unittest.TestCase):
         with self.assertRaises(mw.MuseError):
             self.window.open_job('', 'second-wind aa', main=False)
         self.assertEqual(self.app.actions, [])
+
+    def test_same_title_with_unread_badge_is_ambiguous_even_with_an_exact_row(self):
+        for badge in (' Unread updates 1m', ' Unread updates just now More thread actions'):
+            with self.subTest(badge=badge):
+                self.app.chats[2:] = [dict(name='Boat repair' + badge, messages=[])]
+                with self.assertRaises(mw.MuseError):
+                    self.window.show('Boat repair')
+                self.assertEqual(self.app.actions, [])
+
+    def test_muse_20_just_now_badge_can_appear_on_focus(self):
+        self.app.chats[1]['messages'] = [('user', '[second-wind aa] check'), ('assistant', 'reply')]
+        original = self.app.focus
+
+        def decorate(row):
+            original(row)
+            self.app.chats[1]['name'] += ' Unread updates just now More thread actions'
+
+        self.app.focus = decorate
+        self.window.open_job('Boat repair', 'second-wind aa', main=False)
+        self.assertEqual(self.app.actions, [('focus', 'Boat repair'), ('return', 1)])
+        self.assertEqual(self.app.current, 1)
+
+    def test_just_now_requires_the_complete_muse_badge_not_a_title_prefix(self):
+        for suffix in (' just now', ' Unread updates just now', ' Unread updates just now More thread actions'):
+            self.assertTrue(mw._named('Boat repair' + suffix, 'Boat repair'))
+        for suffix in (' just nowhere', ' Unread updates just now extra', ' still going', ' just now\n'):
+            self.assertFalse(mw._named('Boat repair' + suffix, 'Boat repair'))
 
     def test_do_not_restore_over_someone_elses_chat(self):
         self.window.send('[second-wind aa] x', 'second-wind aa')
@@ -751,6 +856,8 @@ class RunnerTests(unittest.TestCase):
         code, out, err = self.run_job('--detach')
         self.assertEqual((code, out), (0, ''))
         self.assertIn('Reply pending', err)
+        self.assertIn('Message visible', err)
+        self.assertNotIn('Delivered', err)
         self.assertTrue(self.state()['open'])
         self.assertIn(self.state()['tag'], self.cli('muse', 'doctor')[1])
         self.assertIn('Run muse check', err)
@@ -871,6 +978,103 @@ class RunnerTests(unittest.TestCase):
         self.assertIn('Nothing sent', err)
         self.assertEqual(list(self.home.iterdir()), [])
 
+    def test_connection_preview_is_offline_and_never_generates_a_receipt(self):
+        before = list(self.home.iterdir())
+        with mock.patch.object(muse, 'open_window', side_effect=AssertionError):
+            code, out, err = self.cli('muse', 'test')
+        self.assertEqual((code, err), (0, ''))
+        for text in ('Juniper', 'new side chat', 'Do not use tools', 'OK <random ID>',
+                     'Nothing sent', 'muse test --send', 'allowance'):
+            self.assertIn(text, out)
+        self.assertEqual(list(self.home.iterdir()), before)
+        self.assertEqual(self.app.actions, [])
+
+    def test_connection_test_must_be_explicit_and_cannot_take_a_user_prompt(self):
+        for args in (('doctor', '--send'), ('drop', '--send'), ('test', '--send', '--wait', '0'),
+                     ('test', '--send', '--wait', 'nan'), ('test', '--send', '--assistant', 'Someone'),
+                     ('test', '--send', '--prompt-file', str(self.prompt)), ('test', '--send', '--account', 'other'),
+                     ('test', '--send', '--account', 'missing'), ('muse', 'test', '--send', '--account', 'other'),
+                     ('test', '--send', '--account', 'other', '--account', 'muse')):
+            with self.subTest(args=args):
+                self.assertEqual(self.cli('muse', *args)[0], 2)
+        self.assertEqual(self.app.actions, [])
+
+    def test_connection_test_requires_a_pin_and_respects_the_selected_account(self):
+        path = self.home / 'config.json'
+        cfg = json.loads(path.read_text())
+        cfg['accounts']['visitor'] = dict(kind='muse', label='Visitor')
+        cfg['accounts']['studio'] = dict(kind='muse', label='Studio', assistant='Different')
+        path.write_text(json.dumps(cfg))
+        for args in (('test', '--send'), ('visitor', 'test', '--send'), ('test', '--account', 'studio', '--send')):
+            self.assertEqual(self.cli('muse', *args)[0], 2)
+        self.assertIn('muse muse test --send', self.cli('muse', 'test', '--account', 'muse')[1])
+        self.assertEqual(self.app.actions, [])
+
+    def test_matching_connection_reply_uses_a_fresh_side_chat_even_for_a_main_default(self):
+        self.assertEqual(self.cli('muse', 'setup', '--default-chat', 'main')[0], 0)
+        self.app.plan = [('say', 'OK a1b2c3d4')]
+        with mock.patch.object(muse.secrets, 'token_hex', return_value='a1b2c3d4'):
+            code, out, err = self.cli('muse', 'test', '--send')
+        self.assertEqual((code, out), (0, 'OK a1b2c3d4\n'), err)
+        self.assertIn('Verified', err)
+        self.assertFalse(self.state()['open'])
+        self.assertTrue(self.state()['connection_test'])
+        self.assertFalse(self.state()['main'])
+        sent = self.app.chats[2]['messages'][0][1]
+        self.assertIn('[second-wind a1b2c3d4]\nReport only.', sent)
+        self.assertIn('Do not use tools or take actions. Reply with exactly OK a1b2c3d4', sent)
+        self.assertEqual(self.app.actions.count(('press', 'Send')), 1)
+        self.assertIn('main chat', self.cli('muse', 'doctor')[1])
+        self.assertIn('no new replies', self.cli('muse', 'check')[1])
+
+    def test_mismatched_or_quoted_test_reply_is_never_printed_or_accepted(self):
+        for reply in ('private unrelated reply', 'OK bbbbaaaa', 'Private OK a1b2c3d4'):
+            self.app.plan = [('say', reply)]
+            with mock.patch.object(muse.secrets, 'token_hex', return_value='a1b2c3d4'):
+                code, out, err = self.cli('muse', 'test', '--send')
+            self.assertEqual((code, out), (4, ''))
+            self.assertNotIn(reply, err)
+            self.assertIn('exact check ID', err)
+            self.assertFalse(self.state()['open'])
+        self.assertEqual(self.app.actions.count(('press', 'Send')), 3)
+
+    def test_pending_test_is_collected_after_streaming_without_another_send(self):
+        self.app.plan = ['busy', ('say', 'OK part')]
+        code, out, err = self.cli('muse', 'test', '--send', '--wait', '5')
+        self.assertEqual((code, out), (124, ''), err)
+        self.assertNotIn('OK part', err)
+        self.assertEqual(self.state()['unread'], ['OK part'])
+        self.assertEqual(self.cli('muse', 'test')[0], 3)
+        self.assertEqual(self.cli('muse', 'test', '--send')[0], 2)
+        reply = 'OK ' + self.state()['tag'].split()[-1]
+        self.app.sender['messages'][-1] = ('assistant', reply)
+        self.app.busy = False
+        code, out, err = self.cli('muse', 'check')
+        self.assertEqual((code, out), (0, reply + '\n'), err)
+        self.assertIn('Verified', err)
+        self.assertFalse(self.state()['open'])
+        self.assertIn('no new replies', self.cli('muse', 'check')[1])
+        self.assertEqual(self.app.actions.count(('press', 'Send')), 1)
+
+    def test_pending_test_gives_no_false_pass_for_an_unrelated_late_answer(self):
+        self.app.plan = []
+        self.assertEqual(self.cli('muse', 'test', '--send')[0], 124)
+        self.app.pending = [('say', 'Other content')]
+        code, out, err = self.cli('muse', 'check')
+        self.assertEqual((code, out), (4, ''))
+        self.assertIn('exact check ID', err)
+        self.assertNotIn('Other content', err)
+        self.assertFalse(self.state()['open'])
+        self.assertEqual(self.app.actions.count(('press', 'Send')), 1)
+
+    def test_connection_test_leaves_drafts_and_approvals_intact(self):
+        self.app.draft = 'unfinished'
+        self.assertEqual(self.cli('muse', 'test', '--send')[0], 2)
+        self.assertEqual(self.app.draft, 'unfinished')
+        self.app.draft, self.app.approval = '', True
+        self.assertEqual(self.cli('muse', 'test', '--send')[0], 2)
+        self.assertEqual(self.app.actions, [])
+
     def test_invalid_state_stays_intact_and_blocks_all_writers(self):
         path = muse.state_path({'_role': 'muse'})
         path.write_text('[]')
@@ -980,7 +1184,10 @@ class RunnerTests(unittest.TestCase):
         self.assertTrue(row['identity_verified'])
         self.assertFalse(row['delivery_ready'])
         self.assertNotIn('Private content', str(row))
-        self.assertIn('loading side chats', self.cli('muse', 'doctor')[1])
+        message = self.cli('muse', 'doctor')[1]
+        self.assertIn('loading side chats', message)
+        self.assertIn('https://muse.ai/', message)
+        self.assertIn('Never resend', message)
         for destination in ('--main-chat', '--side-chat'):
             self.assertEqual(self.run_job('--review', destination)[0], 2)
         self.assertEqual(self.app.actions, [])

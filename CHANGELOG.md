@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.0.2 · 23 December 2026
+
+* `muse test` shows an offline preview. `muse test --send` sends one
+  fixed check to a pinned assistant in a new side chat. Only a matching
+  reply confirms the connection. Use `muse check` to collect a late answer.
+* Muse 20 can add “just now” to a side chat while it is being selected.
+  Second Wind recognises that change, rejects ambiguous titles and checks
+  the assistant beside the message box. When the app reports a chat page,
+  Second Wind checks its destination before typing and again before Send.
+  A receipt says when the prompt appeared in the app.
+* Muse and Grok Bot now respect `--account` outside setup and refuse
+  conflicting account names. The Grok Bot desktop check reports a usage
+  reset button if the limit banner offers one. It never presses it.
+
 ## 2.0.1 · 23 December 2026
 
 * The Claude Code reader supports the folded **More models** list in

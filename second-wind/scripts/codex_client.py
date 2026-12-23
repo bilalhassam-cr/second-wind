@@ -64,7 +64,7 @@ class _Connection:
 
     def initialise(self):
         result = self._request("initialize", {"clientInfo": {"name": "second_wind", "title": "Second Wind",
-                                                             "version": "2.0.1"}, "capabilities": {}})
+                                                             "version": "2.0.2"}, "capabilities": {}})
         self._send({"method": "initialized", "params": {}})
         self.user_agent = str(result.get("userAgent") or "")
 

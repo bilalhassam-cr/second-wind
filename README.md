@@ -159,6 +159,12 @@ delegation lasts for one task.
 It stops on an unexpected screen, a draft or an approval. New profiles use a
 new side chat. Choose `--main-chat` for an explicit one-off handoff or
 [set a preferred chat](second-wind/references/assistants.md#send-once-and-collect-later).
+
+After setup, `./wind muse test` previews a connection check offline.
+To verify a real reply, `./wind muse test --send` uses a new side chat
+and a unique ID. This uses Muse allowance. For a late reply, run
+`./wind muse check` instead of sending another test.
+
 `--detach` returns a receipt when the message appears. `./wind muse check`
 collects the reply. A retry notice requires inspection. For a manual
 handoff use `./wind muse draft --prompt-file task.txt`.
@@ -186,8 +192,8 @@ See [setup, limitations and recovery](second-wind/references/assistants.md).
 
 ## Results and privacy
 
-A successful review returns the worker's reply. A successful detached Muse
-run confirms delivery only. Check the output and exchange before relying on it.
+A successful review returns the worker's reply. A detached Muse run can
+return as soon as the prompt appears. Check the reply before relying on it.
 
 | Exit | Meaning |
 | --- | --- |
