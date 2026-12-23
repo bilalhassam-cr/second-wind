@@ -305,6 +305,39 @@ class Screen:
         return matches[0] if len(matches) == 1 else None
 
 
+def assistant_names(outside, composer):
+    """Use the chat header only. Never accept an identity from a message."""
+    avatars = [node for node in outside
+               if node.role == "AXImage" and node.label == "Muse avatar"]
+    if not avatars:
+        # Older builds name the assistant on its button or its portrait.
+        return {n.label for n in outside if n.role in ("AXButton", "AXImage") and n.label}
+    if len(avatars) != 1:
+        return set()
+    # Muse 18.2 can put the name next to a generic portrait. Only trust the
+    # first text of the adjacent two-line header, above this same composer.
+    avatar = avatars[0]
+    for parent in outside:
+        siblings = parent.children
+        if avatar not in siblings or composer not in siblings:
+            continue
+        start = siblings.index(avatar) + 1
+        end = siblings.index(composer)
+        for block in siblings[start:min(start + 4, end)]:
+            if block not in outside or block.role != "AXGroup" or block.label:
+                return set()
+            if not block.children and block.sub == "AXEmptyGroup":
+                continue
+            if len(block.children) == 1 and block.children[0].role == "AXPopUpButton":
+                continue
+            if len(block.children) != 2 or any(n.role != "AXStaticText" or n.children
+                                               for n in block.children):
+                return set()
+            name = block.children[0].value.strip()
+            return {name} if name and "\n" not in name and len(name) <= 128 else set()
+    return set()
+
+
 def read_screen(root):
     """Recognise the chat screen, or say why this is not it."""
     screen = Screen()
@@ -359,9 +392,7 @@ def read_screen(root):
     screen.busy = any(node.label == "Stop" for node in buttons)
     asked = {node.label for node in inside if node.role in ("AXButton", "AXPopUpButton")}
     screen.approval = "Deny" in asked and bool(asked & ALLOW)
-    # Muse 17 names the assistant on a button, Muse 18 on its picture.
-    screen.names = {node.label for node in outside
-                    if node.role in ("AXButton", "AXImage") and node.label}
+    screen.names = assistant_names(outside, screen.composer)
     listed = False
     for node in nav.children:
         if node.role == "AXHeading":

@@ -186,6 +186,46 @@ class ScreenTests(unittest.TestCase):
         self.assertIn('Juniper', screen.names)
         self.assertNotIn('Another assistant', screen.names)
 
+    def new_header(self):
+        page = next(n for n in self.root.walk() if n.role == 'AXWebArea')
+        log = next(n for n in page.walk() if n.desc == 'Chat messages')
+        nav = next(n for n in page.walk() if n.desc == 'Side chats')
+        parent = node('AXGroup', children=[nav, log, self.screen.composer])
+        page.children = [parent]
+        header = node('AXGroup', children=[
+            node('AXStaticText', value='Juniper'), node('AXStaticText', value='Online')])
+        portrait = node('AXImage', desc='Muse avatar')
+        pos = next(i for i, n in enumerate(parent.children) if n.desc == 'Chat messages')
+        parent.children[pos:pos] = [portrait, node('AXGroup', children=[node('AXPopUpButton')]),
+                                    node('AXGroup', sub='AXEmptyGroup'), header]
+        return parent, portrait, header
+
+    def test_muse_18_generic_portrait_uses_its_own_header(self):
+        self.new_header()
+        self.assertEqual(mw.read_screen(self.root).names, {'Juniper'})
+
+    def test_a_name_in_a_message_or_button_is_not_a_generic_portrait_identity(self):
+        parent, _, header = self.new_header()
+        header.children[0].value = 'Different'
+        parent.children.append(node('AXButton', desc='Juniper'))
+        log = next(n for n in parent.children if n.desc == 'Chat messages')
+        log.children.append(node('AXStaticText', value='Juniper'))
+        self.assertEqual(mw.read_screen(self.root).names, {'Different'})
+
+    def test_a_duplicate_portrait_or_incomplete_header_does_not_establish_identity(self):
+        parent, _, header = self.new_header()
+        header.children.pop()
+        self.assertEqual(mw.read_screen(self.root).names, set())
+        header.children.append(node('AXStaticText', value='Online'))
+        parent.children.append(node('AXImage', desc='Muse avatar'))
+        self.assertEqual(mw.read_screen(self.root).names, set())
+
+    def test_a_generic_portrait_cannot_borrow_a_header_across_a_message_list(self):
+        parent, _, header = self.new_header()
+        parent.children.remove(header)
+        parent.children.insert(parent.children.index(self.screen.composer), header)
+        self.assertEqual(mw.read_screen(self.root).names, set())
+
     def test_a_drawn_reply_keeps_its_list_code_link_and_offered_options(self):
         self.assertEqual(self.screen.messages[3][1], '\n\n'.join([
             'Two jobs, both quick, and a [sowing guide](https://example.com/guide).',
