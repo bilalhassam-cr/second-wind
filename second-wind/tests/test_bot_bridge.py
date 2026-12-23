@@ -109,6 +109,126 @@ else:
         return dict(dict(id='local1', action='start', session='meeting', account='worker',
                          mode='review', workspace=str(self.root), prompt='Test only'), **changes)
 
+    def clean_desktop(self):
+        (self.home / 'bridge').rename(self.home / 'old-bridge')
+        self.config['accounts'].pop('team')
+        self.write_config()
+        self.env.pop('TEST_BOT_KEY')
+        self.calls.clear()
+        return ['bridge', 'setup', '--local-only', '--bot', 'Assistant',
+                '--allow-account', 'worker', '--root', str(self.root)]
+
+    def test_desktop_first_setup_needs_no_bot_account_key_or_network(self):
+        done = self.cli(*self.clean_desktop())
+        self.assertEqual(done.returncode, 0, done.stderr)
+        path = self.home / 'bridge'
+        self.assertTrue(json.loads(done.stdout)['local_only'])
+        self.assertEqual((path / 'config.json').stat().st_mode & 0o777, 0o600)
+        self.assertEqual(json.loads(self.cli('bridge', 'status').stdout)['jobs'], [])
+        self.assertEqual(self.cli('bridge', 'local', '--check').returncode, 0)
+        self.assertIn('standard input', self.cli('bridge', 'instructions').stdout)
+        self.assertFalse((path / 'local.sqlite3').exists())
+        self.assertEqual(self.direct(self.local_start())['status'], 'completed')
+        self.assertTrue(self.direct(self.local_start())['cached'])
+        self.assertEqual(len(self.invocations()), 1)
+        self.assertEqual(self.calls, [])
+        for name in ('service-key', 'state.sqlite3', 'heartbeat.json'):
+            self.assertFalse((path / name).exists())
+        for action in ('poll', 'watch'):
+            refused = self.cli('bridge', action)
+            self.assertEqual(refused.returncode, 2)
+            self.assertIn('local only', refused.stderr)
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(sys, 'platform', 'darwin'), \
+                mock.patch.object(subprocess, 'run') as run:
+            with self.assertRaisesRegex(sw.WindError, 'local only'):
+                bridge.service(SimpleNamespace(action='start'))
+            run.assert_not_called()
+        self.assertFalse((path / 'state.sqlite3').exists())
+
+    def test_desktop_policy_is_explicit_and_only_for_reviews(self):
+        flags = self.clean_desktop()
+        for extra in (['--allow-work'], ['--source', 'team'], ['--bot', '  '],
+                      ['--bot', 'A\nB'], ['--root', ''], ['--root', str(self.root / 'missing')]):
+            self.assertEqual(self.cli(*flags, *extra).returncode, 2)
+            self.assertFalse((self.home / 'bridge/config.json').exists())
+        self.assertEqual(self.cli(*flags, '--bot', 'Other').returncode, 0)
+        self.assertEqual(self.cli('bridge', 'local', '--check').returncode, 2)
+        self.assertEqual(self.cli('bridge', 'local', '--check', '--bot', 'Other').returncode, 0)
+        self.direct(self.local_start(mode='work'), '--bot', 'Assistant', expected=2)
+        self.assertEqual(self.invocations(), [])
+        self.assertEqual(self.calls, [])
+
+    def test_disallow_changing_transport_over_existing_policy_or_history(self):
+        flags = ['bridge', 'setup', '--replace', '--local-only', '--bot', 'Assistant',
+                 '--allow-account', 'worker', '--root', str(self.root)]
+        path = self.home / 'bridge/config.json'
+        before = path.read_bytes()
+        self.assertIn('cannot switch', self.cli(*flags).stderr)
+        self.assertEqual(path.read_bytes(), before)
+        path.rename(self.home / 'saved-config')
+        self.assertIn('legacy history', self.cli(*flags).stderr)
+        self.assertFalse(path.exists())
+
+    def test_policy_check_rejects_missing_moved_or_switched_destinations(self):
+        flags = self.clean_desktop()
+        folder = self.root / 'project'
+        folder.mkdir()
+        self.assertEqual(self.cli(*flags[:-1], str(folder)).returncode, 0)
+        folder.rmdir()
+        self.assertIn('folder', self.cli('bridge', 'local', '--check').stderr)
+        folder.symlink_to(self.root, target_is_directory=True)
+        self.assertIn('folder', self.cli('bridge', 'local', '--check').stderr)
+        self.direct(self.local_start(), expected=2)
+        folder.unlink()
+        folder.mkdir()
+        del self.config['accounts']['worker']
+        self.write_config()
+        self.assertEqual(self.cli('bridge', 'local', '--check').returncode, 2)
+        self.assertEqual(self.invocations(), [])
+
+    def test_local_status_is_read_only_and_omits_session_details(self):
+        self.calls.clear()
+        self.assertEqual(json.loads(self.cli('bridge', 'status', '--local').stdout)['jobs'], [])
+        self.assertFalse((self.home / 'bridge/local.sqlite3').exists())
+        self.direct(self.local_start(prompt='Private words for the model'))
+        status = self.cli('bridge', 'status', '--local')
+        self.assertEqual(status.returncode, 0, status.stderr)
+        for secret in ('Private words', self.native_id, 'native reply', str(self.root), 'synthetic-secret-marker'):
+            self.assertNotIn(secret, status.stdout)
+        view = json.loads(status.stdout)
+        self.assertEqual(view['jobs'], [{'bot': 'Assistant', 'id': 'local1', 'status': 'completed'}])
+        self.assertEqual(view['sessions'][0]['status'], 'ready')
+        self.assertEqual(self.calls, [])
+
+    def test_legacy_route_cannot_replay_a_local_call_or_read_its_reply(self):
+        req = self.local_start()
+        self.direct(req)
+        self.reply(bridge.MARKER + json.dumps(req))
+        self.reply(bridge.MARKER + json.dumps(dict(req, prompt='Changed prompt')))
+        self.poll()
+        self.assertEqual(len(self.invocations()), 1)
+        self.assertEqual(self.rows('jobs'), [])
+        self.assertEqual(self.rows('outbox'), [])
+        self.assertEqual(self.messages, [])
+        self.assertEqual(int(self.rows('cursors')[0]['cursor']), 1)
+        self.assertTrue(self.direct(req)['cached'])
+
+    def test_unreadable_history_blocks_both_transports_without_replay(self):
+        self.request()
+        path = self.home / 'bridge/local.sqlite3'
+        path.write_bytes(b'broken file')
+        before = self.rows('cursors')
+        check = self.cli('bridge', 'poll')
+        self.assertNotEqual(check.returncode, 0)
+        self.assertIn('previous request IDs', check.stderr)
+        self.assertEqual(self.rows('cursors'), before)
+        self.assertEqual(self.rows('jobs'), [])
+        self.assertEqual(self.cli('bridge', 'status', '--local').returncode, 2)
+        path.unlink()
+        (self.home / 'bridge/state.sqlite3').write_bytes(b'broken file')
+        self.assertIn('previous request IDs', self.direct(self.local_start(), expected=2))
+        self.assertEqual(self.invocations(), [])
+
     def test_local_check_without_key_or_network(self):
         self.env.pop('TEST_BOT_KEY')
         self.calls.clear()

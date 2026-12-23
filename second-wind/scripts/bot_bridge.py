@@ -96,11 +96,35 @@ def lock(*, local=False):
             if local:
                 raise sw.WindError('a local bridge call is already running. Check its result before retrying.') from None
             raise sw.WindError('bridge worker is already running') from None
+        previous = ACTIVE_LOCK_FD
         ACTIVE_LOCK_FD = handle.fileno()
         try:
             yield
         finally:
-            ACTIVE_LOCK_FD = None
+            ACTIVE_LOCK_FD = previous
+
+
+@contextlib.contextmanager
+def claim_requests():
+    """Serialise only the cross-ledger check and commit, never a model call."""
+    if fcntl is None:
+        raise sw.WindError('the bridge currently requires macOS or Linux')
+    with (directory() / 'requests.lock').open('a') as handle:
+        os.chmod(handle.name, 0o600)
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
+def already_claimed(filename, bot, request_id):
+    """A request id belongs to one transport. Do not import the other reply."""
+    path = directory() / filename
+    if not path.exists():
+        return False
+    try:
+        with contextlib.closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)) as other:
+            return bool(other.execute('SELECT 1 FROM jobs WHERE bot=? AND id=?', (bot, request_id)).fetchone())
+    except sqlite3.Error:
+        raise sw.WindError('could not verify previous request IDs. Inspect the bridge history.') from None
 
 
 def parse_request(text):
@@ -187,7 +211,7 @@ def ingest(db, cfg, client, bot):
             raise sw.WindError('bridge page did not advance its cursor')
         return 0
     count = 0
-    with db:
+    with claim_requests(), db:
         for entry in entries:
             if not isinstance(entry, dict):
                 raise sw.WindError('malformed bridge entry')
@@ -203,7 +227,7 @@ def ingest(db, cfg, client, bot):
                 print(client.scrub(str(exc)), file=sys.stderr, flush=True)
                 continue
             old = db.execute('SELECT request FROM jobs WHERE bot=? AND id=?', (bot, req['id'])).fetchone()
-            if old:
+            if old or already_claimed('local.sqlite3', bot, req['id']):
                 continue  # An id cannot be repurposed, even after a failure.
             status, result = 'queued', None
             try:
@@ -283,10 +307,11 @@ def execute(db, cfg, job, client):
             command += ['--resume', row['native_id']]
         env = dict(os.environ, SW_NO_REFRESH='1')
         env.pop('SW_BRIDGE_KEY_FILE', None)
-        # The worker must not inherit the bot transport credential.
-        profile = sw.account(sw.load_config(), cfg['source_account'])
-        if profile.get('api_key_env'):
-            env.pop(profile['api_key_env'], None)
+        # A desktop-only policy has no source key. Keep every configured
+        # bot credential out of a delegated process in either transport.
+        for profile in sw.load_config()['accounts'].values():
+            if profile.get('kind') == 'grokbot' and profile.get('api_key_env'):
+                env.pop(profile['api_key_env'], None)
         if not isinstance(db, LocalDatabase):
             write_json(directory() / 'heartbeat.json', {'pid': os.getpid(), 'state': 'running',
                                                        'request_id': job['id'], 'account': row['account'], 'at': time.time()})
@@ -415,15 +440,24 @@ Do not issue a request now. Acknowledge this protocol briefly.
 
 def setup(args):
     config = sw.load_config()
-    profile = sw.account(config, args.source)
-    if profile.get('kind') != 'grokbot':
-        raise sw.WindError('source must be a Grok Bot account')
-    bots = [sw.grokbot_name(profile, b) for b in args.bot]
+    if args.local_only:
+        if args.allow_work:
+            raise sw.WindError('local-only setup supports reviews only')
+        bots = list(dict.fromkeys(args.bot))
+        if any(not b.strip() or b != b.strip() or not b.isprintable() for b in bots):
+            raise sw.WindError('choose a non-empty bot name without surrounding spaces or control characters')
+    else:
+        profile = sw.account(config, args.source)
+        if profile.get('kind') != 'grokbot':
+            raise sw.WindError('source must be a Grok Bot account')
+        bots = [sw.grokbot_name(profile, b) for b in args.bot]
     accounts = list(dict.fromkeys(args.allow_account))
     for name in accounts:
         if sw.account(config, name).get('kind', 'claude') not in ('claude', 'codex'):
             raise sw.WindError('only Claude and Codex accounts can be enabled')
-    roots = [str(Path(p).expanduser().resolve()) for p in args.root]
+    if any(not p.strip() for p in args.root):
+        raise sw.WindError('specify the workspace root explicitly')
+    roots = list(dict.fromkeys(str(Path(p).expanduser().resolve()) for p in args.root))
     if any(not Path(p).is_dir() for p in roots):
         raise sw.WindError('workspace roots must already exist')
     path = directory() / 'config.json'
@@ -434,7 +468,27 @@ def setup(args):
     cfg = dict(version=1, source_account=args.source, bots=bots, accounts=accounts,
                roots=roots, modes=['review', 'work'] if args.allow_work else ['review'],
                timeout=args.timeout, interval=args.interval, reply_chars=24000)
-    with lock(), contextlib.closing(database()) as db:
+    with lock(), lock(local=True):
+        if path.exists():
+            if not args.replace:
+                raise sw.WindError('bridge is already configured. Inspect bridge status first.')
+            if bool(settings().get('local_only')) != args.local_only:
+                raise sw.WindError('cannot switch bridge transports over existing history. '
+                                   'An existing polling policy already supports bridge local.')
+        if args.local_only:
+            if (directory() / 'state.sqlite3').exists():
+                raise sw.WindError('legacy history exists. Restore the previous policy before continuing.')
+            cfg['local_only'] = True
+            if path.exists():
+                shutil.copy2(path, directory() / ('config-backup-' + uuid.uuid4().hex + '.json'))
+            write_json(path, cfg)
+        else:
+            setup_polling(cfg, profile, path)
+    print(json.dumps(cfg, indent=2))
+
+
+def setup_polling(cfg, profile, path):
+    with contextlib.closing(database()) as db:
         if path.exists():
             previous = settings()
             if previous['source_account'] != cfg['source_account']:
@@ -447,7 +501,7 @@ def setup(args):
         # Updating permissions must not ingest historical commands, especially
         # those that arrived while a bot was disabled. Verify all cursors
         # before replacing any, keeping the old policy on lookup failure.
-        sessions = {bot: client.session(bot)[0] for bot in bots}
+        sessions = {bot: client.session(bot)[0] for bot in cfg['bots']}
         if path.exists():
             shutil.copy2(path, directory() / ('config-backup-' + uuid.uuid4().hex + '.json'))
         with db:
@@ -460,7 +514,6 @@ def setup(args):
                 db.execute('INSERT OR REPLACE INTO cursors VALUES (?,?,?)',
                            (bot, json.dumps({'id': client.scrub(session['id'])}), str(session['latestUpdatedSeq'])))
             write_json(path, cfg)
-    print(json.dumps(cfg, indent=2))
 
 
 def service(args):
@@ -484,6 +537,8 @@ def service(args):
         print('Bridge stopped and will not start at login; native session history retained.')
         return
     cfg = settings()
+    if cfg.get('local_only'):
+        raise sw.WindError('this bridge is local only. Use bridge local --check. There is no service to start.')
     profile = sw.account(sw.load_config(), cfg['source_account'])
     key_file = None
     if profile.get('api_key_env'):
@@ -541,11 +596,21 @@ def local_policy(cfg, bot):
         bot = bots[0]
     if not bot or bot not in bots:
         raise sw.WindError('select one configured bot with --bot')
-    source = sw.account(sw.load_config(), cfg['source_account'])
-    if source.get('kind') != 'grokbot' or bot not in source.get('bots', []):
-        raise sw.WindError('the configured bot no longer matches its source profile')
-    if 'review' not in cfg.get('modes', []) or not cfg.get('accounts') or not cfg.get('roots'):
+    config = sw.load_config()
+    if not cfg.get('local_only'):
+        source = sw.account(config, cfg['source_account'])
+        if source.get('kind') != 'grokbot' or bot not in source.get('bots', []):
+            raise sw.WindError('the configured bot no longer matches its source profile')
+    if not all(isinstance(cfg.get(key), list) and cfg[key] for key in ('modes', 'accounts', 'roots')) or (
+            'review' not in cfg['modes']):
         raise sw.WindError('the bridge needs a configured review policy')
+    for name in cfg['accounts']:
+        if not isinstance(name, str) or sw.account(config, name).get('kind', 'claude') not in ('claude', 'codex'):
+            raise sw.WindError('check the Claude and Codex accounts in this bridge policy')
+    for root in cfg['roots']:
+        if not isinstance(root, str) or not Path(root).is_absolute() or not Path(root).is_dir() or (
+                Path(root).resolve() != Path(root)):
+            raise sw.WindError('a configured review folder is missing or has moved. Check the bridge policy.')
     return bot, dict(cfg, modes=['review'])
 
 
@@ -589,13 +654,10 @@ def local_result(db, cfg, bot, req):
         if not job['result']:
             raise sw.WindError('the earlier local call is unresolved. Inspect it before continuing.')
     else:
-        legacy = directory() / 'state.sqlite3'
-        if legacy.exists():
-            with contextlib.closing(sqlite3.connect(legacy.resolve().as_uri() + '?mode=ro', uri=True)) as prior:
-                if prior.execute('SELECT 1 FROM jobs WHERE bot=? AND id=?', (bot, req['id'])).fetchone():
-                    raise sw.WindError('this request ID belongs to an earlier network job. Never replay it.')
-        # A stopped caller cannot leave an executable job for a future worker.
-        with db:
+        with claim_requests(), db:
+            if already_claimed('state.sqlite3', bot, req['id']):
+                raise sw.WindError('this request ID belongs to an earlier network job. Never replay it.')
+            # A stopped caller cannot leave an executable job for a future worker.
             db.execute('INSERT INTO jobs VALUES (?,?,?,?,?,?)',
                        (bot, req['id'], json.dumps(req), 'running', None, time.time()))
         job = db.execute('SELECT * FROM jobs WHERE bot=? AND id=?', (bot, req['id'])).fetchone()
@@ -647,12 +709,35 @@ def local_call(args, cfg):
     req = local_request(sys.stdin.buffer)
     try:
         with lock(local=True), contextlib.closing(database(local=True)) as db:
+            # A caller can spend arbitrarily long waiting for standard input.
+            # Do not run a task against policy that changed in the meantime.
+            if cfg != settings():
+                raise sw.WindError('bridge policy changed while waiting for input. Review the new settings first.')
+            bot, policy = local_policy(cfg, args.bot)
             recover(db)
             result = local_result(db, policy, bot, req)
     except sqlite3.Error:
         raise sw.WindError('could not confirm the local bridge ledger. Inspect it before retrying.') from None
     print(RESULT + json.dumps(result, ensure_ascii=False))
     return 0 if result['status'] == 'completed' else 4
+
+
+def local_status():
+    """Inspect local receipts without creating a ledger or printing task text."""
+    path = directory() / 'local.sqlite3'
+    data = dict(transport='local', mode='review', jobs=[], sessions=[])
+    if path.exists():
+        try:
+            with contextlib.closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)) as db:
+                db.row_factory = sqlite3.Row
+                data['jobs'] = [dict(r) for r in db.execute(
+                    'SELECT bot,id,status FROM jobs ORDER BY created DESC LIMIT 20')]
+                data['sessions'] = [dict(r) for r in db.execute(
+                    'SELECT bot,name,account,status FROM conversations ORDER BY rowid DESC LIMIT 20')]
+        except sqlite3.Error:
+            raise sw.WindError('cannot read the local bridge history. Do not repeat an uncertain request.') from None
+    print(json.dumps(data, indent=2))
+    return 0
 
 
 def command(args):
@@ -665,6 +750,13 @@ def command(args):
     cfg = settings()
     if args.action == 'local':
         return local_call(args, cfg)
+    if args.action == 'status' and (cfg.get('local_only') or args.local):
+        return local_status()
+    if cfg.get('local_only'):
+        if args.action == 'instructions':
+            print(local_instructions())
+            return 0
+        raise sw.WindError('this bridge is local only. Use bridge local --check. No polling is enabled.')
     if args.action == 'instructions':
         print(instructions(cfg))
         return 0
@@ -745,7 +837,10 @@ def add_parser(commands):
     bridge = commands.add_parser('bridge', help='receive Grok Bot requests for local Claude/Codex sessions')
     actions = bridge.add_subparsers(dest='action', required=True)
     setup_parser = actions.add_parser('setup', help='explicitly enable bots, accounts, workspace roots and modes')
-    setup_parser.add_argument('--source', required=True)
+    transport = setup_parser.add_mutually_exclusive_group(required=True)
+    transport.add_argument('--source', help='existing Grok Bot profile for legacy polling')
+    transport.add_argument('--local-only', action='store_true',
+                           help='direct desktop reviews only, without an API key, polling or a background worker')
     setup_parser.add_argument('--bot', action='append', required=True)
     setup_parser.add_argument('--allow-account', action='append', required=True)
     setup_parser.add_argument('--root', action='append', required=True)
@@ -758,6 +853,8 @@ def add_parser(commands):
     preview = local.add_mutually_exclusive_group()
     preview.add_argument('--check', action='store_true', help='check local configuration without starting a task')
     preview.add_argument('--instructions', action='store_true', help='show the on-demand review format without running it')
-    for name in ('poll', 'watch', 'status', 'instructions', 'start', 'stop'):
+    status = actions.add_parser('status', help='inspect bridge activity without starting work')
+    status.add_argument('--local', action='store_true', help='show local reviews without prompts, replies or session UUIDs')
+    for name in ('poll', 'watch', 'instructions', 'start', 'stop'):
         actions.add_parser(name)
     bridge.set_defaults(handler=command)

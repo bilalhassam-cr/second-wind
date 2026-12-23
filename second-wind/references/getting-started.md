@@ -180,7 +180,9 @@ In Claude Code, use `/second-wind`. When a host cannot find the skill, check
    readings are hidden. A zero balance is different from an unknown balance.
 6. If you already enabled the reverse Grok Bot bridge, inspect its delivery
    queue before applying the [worker upgrade procedure](bot-bridge.md).
-   Installing the skill does not start or restart that worker.
+   Installing the skill does not start or restart that worker. A saved
+   policy also supports `"$SW" bridge local --check` for desktop reviews
+   when the old chat route is unavailable. Keep any pending work in place.
 
 A failed account edit should leave your existing configuration intact.
 Successful configuration changes create private backups. If you need to

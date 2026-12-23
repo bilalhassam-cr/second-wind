@@ -1,9 +1,9 @@
 # Grok Bot to Claude and Codex
 
-The bridge polls an existing Grok Bot conversation and starts official Claude or
-Codex CLI sessions on this computer. Follow-ups resume the client's native session
-UUID. It does not create desktop chat tabs. There is no inbound HTTP server,
-proxy, token pool or automatic account rotation.
+Grok Bot can ask an official Claude or Codex CLI on this computer for a
+[direct review](#use-a-direct-desktop-review). Follow-ups resume the client's
+native session. The answer returns to the caller. No desktop chat tab opens.
+The older polling worker is optional and needs a working conversation API.
 
 ## Check an existing worker before upgrading
 
@@ -30,11 +30,33 @@ Set `SW` to your installed skill directory, for example
 
 ## Use a direct desktop review
 
-For an existing bridge policy, Grok Bot can use its
+Grok Bot can use its
 [desktop command support](https://docs.grok.com/grok-bot/settings-and-notifications)
-to call Second Wind directly. The Mac must be online. Keep approval settings
+to call Second Wind directly. The computer must be online. Keep approval settings
 as they are. The caller must already be allowed to run the requested command.
 An exhausted bot allowance still prevents the bot from taking a turn.
+
+**Existing bridge** users can go straight to the two checks below. Keep
+the current settings, even when the conversation route returns HTTP 404.
+
+**New desktop connection**. First connect a Claude or Codex profile in Second
+Wind. Choose the bot, account and a specific project directory with the user.
+From that project, replace the example bot name and profile, then run
+
+```sh
+~/.second-wind/bin/second-wind bridge setup --local-only \
+  --bot "Assistant" --allow-account codex --root "$PWD"
+```
+
+This saves a review policy on this machine. It does not sign in to a bot,
+create a service, accept edits or use the old API. The folder limits which
+working directories the bridge accepts. It is not a filesystem sandbox.
+Use `--replace` only for a deliberate change to an existing desktop policy.
+The command refuses to replace a polling installation with a desktop one.
+
+**Check the connection**. Run both commands locally. For a live transport
+check, ask the intended bot to run only the first command on your computer
+and report the result. A local check alone cannot confirm a bot turn.
 
 ```sh
 ~/.second-wind/bin/second-wind bridge local --check
@@ -55,13 +77,17 @@ even if the polling worker permits edits. A local result goes directly to
 the caller. The result excludes native session identifiers, diagnostic logs
 and the local workspace path. The reply itself can contain private content.
 
-The ledger in `bridge/local.sqlite3` is separate from the network worker.
-Local calls never import a pending job or resume a network session. Retrying
+Inspect recent direct requests with `bridge status --local`. It omits the
+prompt, reply, workspace and native session ID. Keep the names private.
+The local history in `bridge/local.sqlite3` is separate from the network
+worker. Local calls never import a pending job or resume a network session.
+Both paths check previous request IDs so that a chat message cannot start
+a desktop request a second time if the polling route returns. Retrying
 the identical ID and request returns the saved outcome. A different request
 with that ID is refused. After an interruption, inspect local history before
 starting new work. Never reuse an old task under a new ID.
 
-## Enable it deliberately
+## Enable legacy polling deliberately
 
 Configure the ordinary Grok Bot destination first. Then choose the source bot,
 named local accounts and existing workspace roots. Start with a specific project:
