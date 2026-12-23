@@ -170,6 +170,8 @@ and a unique ID. This uses Muse allowance. For a late reply, run
 To find the conversation in your browser, run `./wind muse link`. It prints
 the private link after checking the assistant and the original message
 in the Mac app. Open it in the same Muse account. Nothing is sent.
+If Muse is still loading side chats, the command can wait up to 150 seconds.
+Use `./wind muse doctor` for an immediate window check.
 
 `--detach` returns a receipt when the message appears. `./wind muse check`
 collects the reply. A retry notice requires inspection. For a manual

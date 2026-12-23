@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.0.5 · 23 December 2026
+
+* Muse can show an old conversation while it loads side chats for over
+  a minute. Second Wind now waits up to 150 seconds for that specific
+  loading screen to clear, even when Muse was already running. It checks
+  the Mac session, assistant and chat controls again before continuing.
+  A shorter task timeout still applies. Status and doctor stay immediate.
+* A live Muse connection test now allows for startup separately from its
+  30-second reply wait. An explicit `--wait` still bounds the whole test.
+  The generic avatar in Muse 20 no longer counts as an assistant name.
+
 ## 2.0.4 · 23 December 2026
 
 * The Grok Bot desktop check recognises the weekly limit after an app

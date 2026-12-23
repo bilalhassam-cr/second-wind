@@ -227,7 +227,9 @@ def run(args, config, profile, *, connection_test=False):
             if not workspace.is_dir():
                 raise sw.WindError("workspace is not a directory")
             prompt = "" if connection_test else sw.read_prompt(args.prompt_file)
-            timeout = args.timeout if args.timeout is not None else int(config.get("timeout_seconds", 7200))
+            timeout = args.timeout
+            if timeout is None:
+                timeout = muse_window.SIDEBAR_SECONDS + 30 if connection_test else int(config.get("timeout_seconds", 7200))
             if timeout <= 0:
                 raise sw.WindError("timeout must be a positive number of seconds")
             mode = "work" if args.work else "review"
@@ -278,6 +280,9 @@ def run(args, config, profile, *, connection_test=False):
             elif args.detach:
                 outcome = "detached"
             else:
+                if connection_test and args.timeout is None:
+                    # Leave the time allowed for a test reply unchanged.
+                    window.deadline = window.until(30)
                 texts, outcome = window.collect(tag, 0, window.deadline, checkpoint, minimum=len(state["unread"]))
                 state["retry_notice"] = outcome == "retry"
         except muse_window.NotSent as exc:
@@ -502,7 +507,7 @@ def connection_check(args):
         print("Nothing sent. After checking the assistant, use "
               + sw.remote_action(config, profile, "test") + " --send for one live test. It uses Muse allowance.")
         return 0
-    if not math.isfinite(args.wait) or args.wait <= 0:
+    if args.wait is not None and (not math.isfinite(args.wait) or args.wait <= 0):
         raise sw.WindError("the live test needs a finite, positive --wait in seconds")
     request = SimpleNamespace(account=profile["_role"], main_chat=False, work=False, detach=False,
                               timeout=args.wait, model=None, effort=None, bot=None, workspace=".")
@@ -512,6 +517,8 @@ def connection_check(args):
 
 def command(args):
     try:
+        if args.action == "check" and args.wait is None:
+            args.wait = 30
         if args.send and args.action != "test":
             raise sw.WindError("--send is only for muse test")
         if args.action != "setup" and (args.assistant is not None or args.label is not None):
@@ -597,7 +604,9 @@ def add_parser(commands):
                       help="test only. Send one connection check in a new side chat. Without this flag test previews.")
     muse.add_argument("--prompt-file", help="draft: print a review prompt locally from a file or - for stdin")
     muse.add_argument("--last", type=int, default=10)
-    muse.add_argument("--wait", type=float, default=30, help="check or test timeout in seconds (default 30)")
+    muse.add_argument("--wait", type=float,
+                      help="seconds for check or total time for test --send. The default allows 30 seconds "
+                           f"for replies plus up to {muse_window.SIDEBAR_SECONDS} for test startup.")
     muse.add_argument("--account", action="append", dest="account_options", metavar="NAME")
     muse.add_argument("--assistant", help="the assistant's name as the app shows it; pins the account to it")
     muse.add_argument("--default-chat", choices=("side", "main"),

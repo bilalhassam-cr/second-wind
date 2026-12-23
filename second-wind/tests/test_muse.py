@@ -595,6 +595,113 @@ class WindowTests(unittest.TestCase):
         self.window.send('[second-wind aa] x', 'second-wind aa')
         self.assertEqual(self.app.actions[:2], [('reopen', ''), ('press', 'New side chat')])
 
+    def warming(self, until, after=lambda: None):
+        draw = self.app.tree
+
+        def tree():
+            self.app.loading = self.window.clock.now < until
+            if self.app.loading:
+                self.assertEqual(self.app.actions, [])
+            else:
+                after()
+            return draw()
+
+        self.app.tree = tree
+
+    def test_cold_start_waits_for_the_real_sidebar_and_sends_once(self):
+        self.warming(110)
+        self.app.prepare = mock.Mock(side_effect=lambda launch=True: launch)
+        self.window.send('[second-wind aa] x', 'second-wind aa')
+        self.assertGreaterEqual(self.window.clock.now, 110)
+        self.assertIn(mock.call(launch=False), self.app.prepare.call_args_list)
+        self.assertEqual(self.app.actions, [('press', 'New side chat'), ('type', '[second-wind aa] x'),
+                                            ('press', 'Send')])
+
+    def test_sidebar_wait_rechecks_the_mac_lock_before_using_any_control(self):
+        self.warming(15)
+        self.app.prepare = mock.Mock(side_effect=[False, mw.NotSent('Mac locked')])
+        with self.assertRaisesRegex(mw.NotSent, 'locked'):
+            self.window.send('[second-wind aa] x', 'second-wind aa')
+        self.assertEqual(self.app.actions, [])
+
+    def test_loading_is_bounded_and_does_not_poll_the_full_chat_each_second(self):
+        self.app.loading = True
+        self.app.tree = mock.Mock(wraps=self.app.tree)
+        with self.assertRaisesRegex(mw.Unrecognised, 'loading side chats'):
+            self.window.ready()
+        self.assertGreaterEqual(self.window.clock.now, 150)
+        self.assertLess(self.window.clock.now, 153)
+        self.assertLess(self.app.tree.call_count, 70)
+        self.assertEqual(self.app.actions, [])
+
+    def test_sidebar_wait_cannot_extend_an_explicit_send_deadline(self):
+        self.warming(110)
+        self.window.deadline = 9
+        with self.assertRaises(mw.MuseError):
+            self.window.send('[second-wind aa] x', 'second-wind aa')
+        self.assertLess(self.window.clock.now, 11)
+        self.assertEqual(self.app.actions, [])
+
+    def test_sidebar_wait_stops_on_a_draft_approval_or_other_assistant(self):
+        for attribute, value, reason in (('draft', 'Keep this', 'draft'), ('approval', True, 'approval'),
+                                         ('assistant', 'Other', 'assistant')):
+            with self.subTest(attribute=attribute):
+                app = FakeApp()
+                app.loading = True
+                setattr(app, attribute, value)
+                win = window(app)
+                with self.assertRaisesRegex(mw.MuseError, reason):
+                    win.send('[second-wind aa] x', 'second-wind aa')
+                self.assertEqual(app.actions, [])
+                self.assertLess(win.clock.now, 4)
+
+    def test_sidebar_cannot_hide_a_dialog_or_a_late_change_of_assistant(self):
+        for attribute, value, reason in (('dialog', 'Sign in', 'dialog'), ('assistant', 'Other', 'assistant'),
+                                         ('draft', 'Saved earlier', 'draft')):
+            with self.subTest(attribute=attribute):
+                self.app = FakeApp()
+                self.window = window(self.app)
+                self.warming(20, lambda: setattr(self.app, attribute, value))
+                with self.assertRaisesRegex(mw.MuseError, reason):
+                    self.window.send('[second-wind aa] x', 'second-wind aa')
+                self.assertEqual(self.app.actions, [])
+                self.assertLess(self.window.clock.now, 26)
+
+    def test_even_a_brief_draft_during_startup_stops_the_send(self):
+        drafts = iter(['Keep me', ''])
+        self.warming(10, lambda: setattr(self.app, 'draft', next(drafts, '')))
+        with self.assertRaisesRegex(mw.NotSent, 'draft'):
+            self.window.send('[second-wind aa] x', 'second-wind aa')
+        self.assertEqual(self.app.actions, [])
+        self.assertEqual(self.app.draft, 'Keep me')
+
+    def test_agent_avatar_while_loading_is_not_an_assistant_name(self):
+        self.app.loading = True
+        root = self.app.tree()
+        avatar = next(n for n in root.walk() if n.role == 'AXButton' and n.label == 'Juniper')
+        avatar.role, avatar.title, avatar.desc = 'AXImage', '', 'Agent avatar'
+        screen = mw.read_screen(root)
+        self.assertTrue(screen.loading_chats)
+        self.assertFalse(screen.names)
+
+    def test_loading_marker_with_cached_controls_still_blocks_the_sidebar(self):
+        root = self.app.tree()
+        nav = next(n for n in root.walk() if n.desc == 'Side chats')
+        nav.children.append(node('AXGroup', sub='AXEmptyGroup', desc='Loading side chats'))
+        self.assertTrue(mw.read_screen(root).loading_chats)
+        self.assertFalse(mw.read_screen(root).ok)
+        nav.children.pop()
+        self.app.chats[0]['messages'].append(('assistant', 'Loading side chats'))
+        self.assertTrue(mw.read_screen(self.app.tree()).ok)
+
+    def test_progress_is_printed_only_once_while_the_sidebar_is_loading(self):
+        self.warming(60)
+        terminal = io.StringIO()
+        with mock.patch.object(terminal, 'isatty', return_value=True), contextlib.redirect_stderr(terminal):
+            self.window.ready()
+        self.assertEqual(terminal.getvalue().count('loading side chats'), 1)
+        self.assertNotIn('Juniper', terminal.getvalue())
+
     def test_main_chat_mode_sends_in_the_main_chat(self):
         self.app.current = 1
         self.window.send('[second-wind aa] hi', 'second-wind aa', main=True)
@@ -910,6 +1017,27 @@ class RunnerTests(unittest.TestCase):
             if path.is_file():
                 self.assertNotIn(self.thread.encode(), path.read_bytes())
 
+    def warming_window(self):
+        win = window(self.app)
+        draw = self.app.tree
+
+        def tree(**opts):
+            self.app.loading = win.clock.now < 110
+            return draw(**opts)
+
+        self.app.tree = tree
+        return win
+
+    def test_link_waits_for_a_slow_sidebar_and_preserves_the_receipt(self):
+        self.link_fixture()
+        before = self.state()
+        win = self.warming_window()
+        with mock.patch.object(muse, 'open_window', return_value=win):
+            code, out, err = self.cli('muse', 'link')
+        self.assertEqual((code, out, err), (0, self.thread + '\n', ''))
+        self.assertEqual(self.state(), before)
+        self.assertEqual(self.app.actions, [('focus', 'Job 2'), ('return', 2), ('press', 'Main chat')])
+
     def test_link_refuses_unknown_main_and_unconfirmed_jobs(self):
         self.assertNotEqual(self.cli('muse', 'link')[0], 0)
         self.link_fixture()
@@ -1149,6 +1277,38 @@ class RunnerTests(unittest.TestCase):
         for args in (('test', '--send'), ('visitor', 'test', '--send'), ('test', '--account', 'studio', '--send')):
             self.assertEqual(self.cli('muse', *args)[0], 2)
         self.assertIn('muse muse test --send', self.cli('muse', 'test', '--account', 'muse')[1])
+        self.assertEqual(self.app.actions, [])
+
+    def test_live_test_budget_includes_startup_unless_explicitly_shortened(self):
+        win = self.warming_window()
+        self.app.plan = [('say', 'OK a1b2c3d4')]
+        with mock.patch.object(muse, 'open_window', return_value=win), \
+                mock.patch.object(muse.secrets, 'token_hex', return_value='a1b2c3d4'):
+            self.assertEqual(self.cli('muse', 'test', '--send', '--wait', '5')[0], 2)
+            self.assertLess(win.clock.now, 8)
+            self.assertEqual(self.app.actions, [])
+            code, out, err = self.cli('muse', 'test', '--send')
+        self.assertEqual((code, out), (0, 'OK a1b2c3d4\n'), err)
+        self.assertEqual(self.app.actions.count(('press', 'Send')), 1)
+
+    def test_extra_startup_time_does_not_extend_the_default_reply_wait(self):
+        self.app.plan = ['busy']
+        win = window(self.app)
+        with mock.patch.object(muse, 'open_window', return_value=win):
+            code, out, err = self.cli('muse', 'test', '--send')
+        self.assertEqual((code, out), (124, ''), err)
+        self.assertLess(win.clock.now, 40)
+        self.assertTrue(self.state()['open'])
+        self.assertEqual(self.app.actions.count(('press', 'Send')), 1)
+
+    def test_inspection_never_waits_for_the_sidebar_or_opens_a_window(self):
+        self.app.loading = True
+        self.app.prepare = mock.Mock(return_value=False)
+        self.app.tree = mock.Mock(wraps=self.app.tree)
+        self.assertEqual(self.cli('muse', 'doctor')[0], 3)
+        self.assertEqual(self.cli('status', 'muse', '--json')[0], 3)
+        self.assertEqual(self.app.prepare.call_args_list, [mock.call(launch=False)] * 2)
+        self.assertEqual(self.app.tree.call_count, 2)
         self.assertEqual(self.app.actions, [])
 
     def test_matching_connection_reply_uses_a_fresh_side_chat_even_for_a_main_default(self):

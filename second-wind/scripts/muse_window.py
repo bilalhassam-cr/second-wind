@@ -28,6 +28,9 @@ CHROME = frozenset(("React", "Reply", "More options", "Copy response", "Copy cod
 # It has been a card in the chat and a panel beside it, with different words.
 ALLOW = frozenset(("Allow", "Allow once", "Allow for this task", "Always allow"))
 QUIET_SECONDS = 8
+# Muse 20 can take over a minute to populate Side chats after a cold
+# start. Only its explicit loading indicator warrants the extra time.
+SIDEBAR_SECONDS = 150
 # The app's own words for its controls. Any other label was written by the
 # person or the assistant, and is left out of a report.
 KNOWN = CHROME | frozenset((
@@ -356,6 +359,7 @@ def assistant_names(outside, composer):
                 continue
             controls = parent.children[parent.children.index(composer) + 1:]
             names = {n.label for n in controls if n.role in ("AXButton", "AXImage")
+                     and not (n.role == "AXImage" and n.label == "Agent avatar")
                      and n.label and (n.label == "Muse" or n.label not in KNOWN)}
             return names if len(names) == 1 else set()
         return set()
@@ -458,21 +462,24 @@ def read_screen(root):
         if node.role == "AXButton" and _named(node.label, "Main chat"):
             main_chats.append(node)
     screen.main_chat = main_chats[0] if len(main_chats) == 1 else None
+    asked = {node.label for node in inside if node.role in ("AXButton", "AXPopUpButton")}
+    screen.approval = "Deny" in asked and bool(asked & ALLOW)
+    if (log is not None and screen.composer is not None and nav is not None
+            and any(child.role == "AXGroup" and child.sub == "AXEmptyGroup"
+                    and child.label == "Loading side chats" for child in nav.children)):
+        # Cached messages and even controls can appear before the list is
+        # usable. A loading screen can stop a handoff, never authorise one.
+        screen.loading_chats = True
+        screen.names = assistant_names(outside, screen.composer)
+        screen.draft = screen.composer.value
+        screen.reason = ("Muse is still loading side chats. Wait for the Main chat and New side chat "
+                         "controls. If they stay missing, check the same assistant at https://muse.ai/ "
+                         "with your existing account, then return to the app. Never resend a pending message.")
+        return screen
     missing = [name for name, found in (("the conversation", log), ("the message box", screen.composer),
                                         ("New side chat", screen.new_side_chat),
                                         ("Main chat", screen.main_chat)) if found is None]
     if missing:
-        if (log is not None and screen.composer is not None and nav is not None
-                and any(child.role == "AXGroup" and child.sub == "AXEmptyGroup"
-                        and child.label == "Loading side chats" for child in nav.children)):
-            # Muse 20 can display cached messages before it has a usable
-            # destination list. A cached identity alone never permits a send.
-            screen.loading_chats = True
-            screen.names = assistant_names(outside, screen.composer)
-            screen.reason = ("Muse is still loading side chats. Wait for the Main chat and New side chat "
-                             "controls. If they stay missing, check the same assistant at https://muse.ai/ "
-                             "with your existing account, then return to the app. Never resend a pending message.")
-            return screen
         # Unknown labels, including dialog titles, can contain names and file paths.
         screen.reason = "Muse is not showing the chat (no " + ", no ".join(missing) + ")."
         return screen
@@ -486,8 +493,6 @@ def read_screen(root):
     sends = [node for node in buttons if node.label == "Send"]
     screen.send = sends[0] if len(sends) == 1 else None
     screen.busy = any(node.label == "Stop" for node in buttons)
-    asked = {node.label for node in inside if node.role in ("AXButton", "AXPopUpButton")}
-    screen.approval = "Deny" in asked and bool(asked & ALLOW)
     screen.names = assistant_names(outside, screen.composer)
     listed = False
     for node in nav.children:
@@ -611,13 +616,43 @@ class Window:
             raise MuseError("the side chat could not be selected in Muse's list")
         self.backend.press_return()
 
+    def wait_for_sidebar(self, screen, end, error):
+        """Wait only while Muse reports the list is loading. Never relaunch."""
+        began, reported = self.clock(), False
+        while screen.loading_chats or screen.ok:
+            if screen.approval:
+                raise error("Muse is waiting for your approval. Allow or deny it in Muse first.")
+            if screen.draft:
+                raise error("Muse has an unsent draft. It was left untouched.")
+            if self.assistant and screen.names and self.assistant not in screen.names:
+                raise error("Muse is not showing the assistant this account is set up for")
+            if screen.ok:
+                # The Mac could have locked during startup. Verify the
+                # session and use only a fresh snapshot to continue.
+                self.backend.prepare(launch=False)
+                return self.screen()
+            now = self.clock()
+            if now >= end:
+                break
+            slow = now - began >= 8
+            if slow and not reported and sys.stderr.isatty():
+                print("second-wind: Muse is loading side chats. Waiting for the chat controls.", file=sys.stderr)
+                reported = True
+            self.sleep(min(3 if slow else 1, end - now))
+            screen = self.screen()
+        return screen
+
     def ready(self, error=NotSent):
         """The chat screen, with the right assistant on it."""
         started = self.backend.prepare()
+        sidebar_end = self.until(SIDEBAR_SECONDS)
         end = self.until(60 if started else 6)
         while True:
             root = self.backend.tree()
             screen = read_screen(root)
+            if screen.loading_chats:
+                screen = self.wait_for_sidebar(screen, sidebar_end, error)
+                break
             if not started and not any(node.role == "AXWindow" for node in root.children):
                 # Running with its window closed: ask for the window again,
                 # behind whatever is in front, and allow it time to load.

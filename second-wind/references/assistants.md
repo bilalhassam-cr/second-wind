@@ -55,6 +55,10 @@ shows the selected assistant and the request for an exact reply. Only run
 and always opens a fresh side chat, even with a saved Main chat preference.
 It sends a fixed message with a random ID and no workspace content.
 
+The test allows up to 150 seconds for startup and 30 seconds for the
+reply. Use `--wait 45` to limit the whole test to 45 seconds, including
+startup. A short limit can expire before Muse finishes loading.
+
 The expected reply is `OK` followed by that ID. A mismatch returns exit 4
 without printing the unexpected text. A late reply can still be verified
 with `"$SW" muse check --wait 30`. Keep the original chat and avoid a
@@ -115,9 +119,11 @@ in Muse before checking again.
   first. Second Wind checks the composer, assistant and conversation again
   immediately before pressing Send. It leaves unrelated drafts alone.
 * **Loading side chats** means Muse has not provided the navigation controls.
-  A cached name and earlier messages can still appear. Wait for both chat
-  buttons. If they stay missing, check the app connection and confirm
-  you can see the same assistant on the [official website](https://muse.ai/).
+  Earlier messages and even old chat buttons can still appear. The link,
+  check and run commands allow up to 150 seconds for this screen to clear.
+  A shorter task timeout still applies. Status and doctor report the
+  current window immediately. If loading persists, check your connection
+  and look for the same assistant on the [official website](https://muse.ai/).
   Sign in with the existing account. Return to the Mac app and check whether
   the latest messages and side chats have synced. Run `muse doctor` again.
   Web chat and the desktop bridge can recover at different times.
