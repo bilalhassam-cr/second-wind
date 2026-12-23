@@ -229,6 +229,12 @@ class GrokBotTests(unittest.TestCase):
     def test_idle_before_start_remains_pending_and_can_be_closed_locally(self):
         self.pending = True
         self.assertEqual(self.run_bot('--review').returncode, 124)
+        status = self.cli('status', 'team', '--json')
+        self.assertEqual(status.returncode, 3)
+        account, = json.loads(status.stdout)['accounts']
+        self.assertEqual(account['delivery_status'], 'pending')
+        self.assertFalse(account['delivery_ready'])
+        self.assertIn('grokbot check', account['error'])
         result = self.cli('grokbot', 'check', '--wait', '1')
         self.assertEqual(result.returncode, 124, result.stderr)
         self.assertIn('no reply or active turn', result.stderr)
@@ -271,6 +277,7 @@ class GrokBotTests(unittest.TestCase):
         self.assertEqual(row['state'], 'BLOCKED')
         self.assertTrue(row['identity_verified'])
         self.assertFalse(row['delivery_ready'])
+        self.assertEqual(row['delivery_status'], 'route_missing')
         self.assertIn('404', row['error'])
         self.assertNotIn('synthetic-secret-marker', result.stdout)
         self.assertIn('404', self.cli('grokbot', 'doctor').stderr)

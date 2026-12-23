@@ -96,6 +96,9 @@ class FakeApp:
                 self.busy = False
             elif step == 'approval':
                 self.approval = True
+            elif step == 'retry':
+                self.busy = False
+                self.chats[self.current]['retry'] = True
             elif step == 'panel':
                 # The newer form: a panel beside the chat, which also takes
                 # the window back to the main chat and hides the name.
@@ -120,6 +123,9 @@ class FakeApp:
             else:
                 drawn.append(node('AXGroup', children=[node('AXGroup', children=[node('AXGroup', children=[
                     node('AXStaticText', value=text)])])]))
+        if chat.get('retry'):
+            drawn.append(node('AXGroup', children=[node('AXGroup', children=[
+                node('AXStaticText', value='Private app notice'), node('AXButton', title='Try again')])]))
         if self.approval:
             drawn.append(node('AXGroup', children=[node('AXGroup', children=[
                 node('AXStaticText', value='May I write the file?'),
@@ -747,6 +753,10 @@ class RunnerTests(unittest.TestCase):
         self.assertIn('Run muse check', err)
         with mock.patch.object(muse, "open_window", side_effect=AssertionError("reopened")):
             status, message, _ = self.cli("status", "muse")
+            row, = json.loads(self.cli('status', 'muse', '--json')[1])['accounts']
+        self.assertEqual(row['delivery_status'], 'pending')
+        self.assertFalse(row['delivery_ready'])
+        self.assertIn('Message visible', message)
         self.assertEqual(status, 3)
         self.assertIn("muse check", message)
         self.assertNotIn("PONG", message)
@@ -950,6 +960,7 @@ class RunnerTests(unittest.TestCase):
         self.assertFalse(result['ok'])
         self.assertEqual(row['state'], 'BLOCKED')
         self.assertTrue(row['identity_verified'])
+        self.assertEqual(row['delivery_status'], 'draft')
         self.assertFalse(row['delivery_ready'])
         self.app.assistant = 'Other'
         code, out, err = self.cli('status', 'muse', '--json')
@@ -957,6 +968,47 @@ class RunnerTests(unittest.TestCase):
         self.assertFalse(json.loads(out)['accounts'][0].get('identity_verified'))
         self.assertNotIn('assistant matched', out)
         self.assertEqual(self.app.actions, [])
+
+    def test_failed_side_chat_does_not_report_the_error_notice_as_the_reply(self):
+        self.app.plan = ['busy', 'retry']
+        code, out, err = self.run_job('--review')
+        self.assertEqual((code, out), (124, ''))
+        self.assertIn('Try again', err)
+        self.assertNotIn('Private app notice', err)
+        self.assertTrue(self.state()['open'])
+        self.assertTrue(self.state()['retry_notice'])
+        self.assertIn('Try again', self.cli('muse', 'doctor')[1])
+        row, = json.loads(self.cli('status', 'muse', '--json')[1])['accounts']
+        self.assertEqual(row['delivery_status'], 'retry_notice')
+        self.assertEqual(self.cli('muse', 'check')[:2], (124, ''))
+        self.assertEqual(self.run_job('--review')[0], 2)
+        self.assertNotIn(('press', 'Try again'), self.app.actions)
+        self.assertEqual(self.app.actions.count(('press', 'Send')), 1)
+        self.app.sender.pop('retry')
+        self.app.sender['messages'].append(('assistant', 'Reply after recovery'))
+        self.assertEqual(self.cli('muse', 'check')[:2], (0, 'Reply after recovery\n'))
+        self.assertFalse(self.state()['open'])
+        self.assertFalse(self.state()['retry_notice'])
+
+    def test_first_snapshot_with_retry_action_cannot_return_a_detached_success(self):
+        self.app.plan = ['retry']
+        code, out, err = self.run_job('--detach')
+        self.assertEqual((code, out), (124, ''))
+        self.assertIn('Try again', err)
+        self.assertTrue(self.state()['open'])
+        self.assertEqual(self.app.actions.count(('press', 'Send')), 1)
+
+    def test_retry_action_belongs_to_its_turn_and_quoted_text_is_harmless(self):
+        tag = 'second-wind abcdef01'
+        previous = node('AXGroup', children=[node('AXStaticText', value='User message: [' + tag + '] Hello')])
+        failure = node('AXGroup', children=[node('AXStaticText', value='Failure'), node('AXButton', desc='Try again')])
+        new = node('AXGroup', children=[node('AXStaticText', value='User message: [second-wind 12345678] Next')])
+        answer = node('AXGroup', children=[node('AXStaticText', value='Assistant message: Try again')])
+        tags = set()
+        messages = mw.read_messages(node('AXGroup', children=[previous, failure, new, answer]), tags)
+        self.assertEqual(tags, {tag})
+        self.assertEqual(mw.replies_after(messages, tag), [])
+        self.assertEqual(mw.replies_after(messages, 'second-wind 12345678'), ['Try again'])
 
     def test_desktop_lock_rejects_competing_writers_and_collectors(self):
         with sw.conversation_lock('muse-window', 'Muse'):
@@ -994,6 +1046,54 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(json.loads((self.home / 'config.json').read_text())['accounts']['second'],
                          {'kind': 'muse', 'label': 'Muse', 'assistant': 'Rowan'})
+
+    def test_explicit_default_chat_is_visible_and_can_be_overridden_per_review(self):
+        self.assertIn('new side chat', self.run_job('--dry-run')[1])
+        self.assertEqual(self.cli('muse', 'setup', '--default-chat', 'main')[0], 0)
+        self.assertIn('main chat', self.run_job('--dry-run')[1])
+        self.assertIn('main chat', self.cli('muse', 'doctor')[1])
+        self.assertIn('new side chat', self.run_job('--side-chat', '--dry-run')[1])
+        self.assertEqual(self.app.actions, [])
+        self.assertEqual(self.run_job('--review')[0], 0)
+        self.assertTrue(self.state()['main'])
+        self.assertEqual(self.run_job('--side-chat', '--review')[0], 0)
+        self.assertFalse(self.state()['main'])
+        self.assertIn('main chat', self.run_job('--dry-run')[1])
+        self.assertEqual(self.cli('muse', 'setup', '--default-chat', 'side')[0], 0)
+        self.assertIn('new side chat', self.run_job('--dry-run')[1])
+        self.assertEqual(self.app.actions.count(('press', 'Send')), 2)
+
+    def test_default_chat_is_pinned_and_cannot_redirect_a_pending_request(self):
+        self.assertEqual(self.cli('muse', 'setup', '--account', 'unverified', '--default-chat', 'main')[0], 2)
+        self.assertEqual(self.cli('muse', 'doctor', '--default-chat', 'main')[0], 2)
+        self.assertEqual(self.cli('run', 'other', '--side-chat', '--dry-run')[0], 2)
+        self.assertEqual(self.run_job('--detach')[0], 0)
+        self.assertEqual(self.cli('muse', 'setup', '--default-chat', 'main')[0], 2)
+        self.assertFalse(self.state()['main'])
+        self.assertEqual(self.cli('muse', 'check')[:2], (0, 'PONG\n'))
+        self.assertEqual(self.app.actions.count(('press', 'Send')), 1)
+
+    def test_setup_preserves_preferences_but_resets_chat_when_assistant_changes(self):
+        path = self.home / 'config.json'
+        cfg = json.loads(path.read_text())
+        cfg['accounts']['muse'].update(default_chat='main', label='My Muse', custom='kept')
+        path.write_text(json.dumps(cfg))
+        self.assertEqual(self.cli('muse', 'setup')[0], 0)
+        self.assertEqual(json.loads(path.read_text())['accounts']['muse'], cfg['accounts']['muse'])
+        self.app.assistant = 'Rowan'
+        self.assertEqual(self.cli('muse', 'setup', '--assistant', 'Rowan')[0], 0)
+        profile = json.loads(path.read_text())['accounts']['muse']
+        self.assertNotIn('default_chat', profile)
+        self.assertEqual(profile['custom'], 'kept')
+        self.assertIn('new side chat', self.run_job('--dry-run')[1])
+
+    def test_invalid_chat_preference_never_falls_back_to_a_different_conversation(self):
+        path = self.home / 'config.json'
+        cfg = json.loads(path.read_text())
+        cfg['accounts']['muse'].update(default_chat='mistake')
+        path.write_text(json.dumps(cfg))
+        self.assertEqual(self.run_job('--review')[0], 2)
+        self.assertEqual(self.app.actions, [])
 
     def test_assistant_check_cannot_undo_a_concurrent_settings_change(self):
         path = self.home / "config.json"

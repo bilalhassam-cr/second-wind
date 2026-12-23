@@ -156,9 +156,12 @@ delegation lasts for one task.
 
 **Muse** uses the Mac app's visible chat and macOS Accessibility.
 `./wind muse doctor` checks the existing window without opening a conversation.
-It stops on an unexpected screen, a draft or an approval. A normal run uses a
-new side chat. `--detach` returns a delivery receipt and `./wind muse check`
-collects the reply. For a manual handoff use `./wind muse draft --prompt-file task.txt`.
+It stops on an unexpected screen, a draft or an approval. New profiles use a
+new side chat. Choose `--main-chat` for an explicit one-off handoff or
+[set a preferred chat](second-wind/references/assistants.md#send-once-and-collect-later).
+`--detach` returns a receipt when the message appears. `./wind muse check`
+collects the reply. A retry notice requires inspection. For a manual
+handoff use `./wind muse draft --prompt-file task.txt`.
 
 **Grok Bot** is separate from the Grok CLI. Start with the app's draft link.
 `./wind grokbot draft --primary --prompt-file task.txt` prepares a review for
@@ -168,11 +171,14 @@ visible chat's name, draft and usage notice. Replace Assistant with the exact
 bot name. This check leaves the message log alone and needs no API key.
 The older conversation API is **experimental** and can return HTTP 404 even
 when the key is valid. `./wind grokbot doctor` checks a saved route without
-sending a message. Automatic delivery depends on that route. If you already have
-a configured reverse bridge, `./wind bridge local --check` verifies the local
-policy without polling. A bot with desktop command access can request a
-[one-off review](second-wind/references/bot-bridge.md#use-a-direct-desktop-review)
-and receive its answer on standard output.
+sending a message. Automatic delivery depends on that route.
+
+**For a review from Grok Bot**, a bot with desktop command access can call
+Claude or Codex directly and receive the reply on standard output. Existing
+bridge users can run `./wind bridge local --check`. First-time users can
+[set up a desktop review](second-wind/references/bot-bridge.md#use-a-direct-desktop-review)
+with `bridge setup --local-only`. This needs no bot API key or background
+worker. The app's permissions and usage limits still apply.
 
 For either assistant, provide the context it needs. **Check a pending or
 uncertain delivery before doing anything else. Never resend automatically.**

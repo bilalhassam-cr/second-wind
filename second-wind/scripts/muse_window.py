@@ -23,7 +23,7 @@ import time
 
 BUNDLE = "com.meta.endo"
 # Controls the app draws round a message. They are not part of what was said.
-CHROME = frozenset(("React", "Reply", "More options", "Copy response", "Copy code", "Download code"))
+CHROME = frozenset(("React", "Reply", "More options", "Copy response", "Copy code", "Download code", "Try again"))
 # The assistant asking the person for permission: a Deny beside one of these.
 # It has been a card in the chat and a panel beside it, with different words.
 ALLOW = frozenset(("Allow", "Allow once", "Allow for this task", "Always allow"))
@@ -262,7 +262,19 @@ def _blocks(node, out, options):
     flush()
 
 
-def read_messages(log):
+def retry_for(messages, tags):
+    """Associate a failed turn only with its preceding tagged user message."""
+    if tags is None:
+        return
+    for who, text in reversed(messages):
+        if who == "user":
+            marker = re.match(r"\[(second-wind [a-f0-9]{8})\]", text.lstrip())
+            if marker:
+                tags.add(marker[1])
+            return
+
+
+def read_messages(log, retry_tags=None):
     """Who said what, oldest first, from the conversation as the app shows it.
 
     A message near the visible part is drawn in full, as nested groups. One far
@@ -285,8 +297,14 @@ def read_messages(log):
                                               for piece in _pieces(child, links=False)]).strip()))
             elif first.startswith("User message: "):
                 result.append(("user", first[len("User message: "):].strip()))
-            elif first.startswith("Assistant message: "):
+            elif first.startswith("Assistant message: ") and "Try again" not in controls:
                 result.append(("assistant", first[len("Assistant message: "):].strip()))
+            if "Try again" in controls:
+                retry_for(result, retry_tags)
+            continue
+        if "Try again" in controls:
+            # A notice beside the app's retry action is not the answer.
+            retry_for(result, retry_tags)
             continue
         if any(node.role == "AXSlider" for node in group.walk()):
             continue
@@ -308,6 +326,7 @@ class Screen:
         self.side_marker = False
         self.busy = self.approval = False
         self.side_chats, self.messages, self.names = [], [], set()
+        self.retry_tags = set()
 
     def row(self, name):
         """The side chat called name, in the side list."""
@@ -433,7 +452,9 @@ def read_screen(root):
             listed = node.title == "Side chats"
         elif listed and node.role == "AXButton" and node.title and node.label != "New side chat":
             screen.side_chats.append((node.title, node))
-    screen.messages = read_messages(log)
+    screen.messages = read_messages(log, screen.retry_tags)
+    if any(n.label == "Try again" for n in buttons):
+        retry_for(screen.messages, screen.retry_tags)
     return screen
 
 
@@ -468,6 +489,7 @@ class Window:
         self.backend = backend or Mac()
         self.sleep, self.clock = sleep, clock
         self.saw_busy = False
+        self.retry_seen = False
         self.title = ""
         self.origin = None
         self.tag = None
@@ -662,6 +684,9 @@ class Window:
             raise MuseError("The assistant changed during delivery. Check the tagged chat in Muse.")
         self.title = screen.chat
         self.saw_busy = screen.busy
+        self.retry_seen = tag in screen.retry_tags
+        if self.retry_seen:
+            self.leave_open = True
         # A short reply can already be on screen in this first snapshot.
         # Save it before the next read or a detached return can lose it.
         return replies_after(screen.messages, tag) or []
@@ -689,7 +714,7 @@ class Window:
     def collect(self, tag, seen, deadline, checkpoint=lambda texts: None, patience=45,
                 last_digest=None, minimum=0):
         """Wait for the reply. Returns (new texts, state): settled, waiting,
-        approval or moved. Texts already returned (seen) are not repeated.
+        retry, approval or moved. Texts already returned (seen) are not repeated.
         An open job with no sign of activity is still pending. A check of an
         already closed job (patience=0) may return immediately."""
         previous, fresh, started = None, [], self.clock()
@@ -708,6 +733,9 @@ class Window:
                 self.leave_open = True
                 raise MuseError("Muse is no longer showing the expected assistant. Check the chat in Muse.")
             mine = replies_after(screen.messages, tag)
+            if tag in screen.retry_tags:
+                self.leave_open = True
+                return fresh, "retry"
             if mine is not None and len(mine) < longest:
                 # During a redraw the tag can survive while reply nodes vanish.
                 # Keep the durable checkpoint. A partial view cannot prove idle.

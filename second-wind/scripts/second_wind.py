@@ -50,9 +50,10 @@ class WindError(RuntimeError):
 class DeliveryBlocked(WindError):
     """A verified destination can still be unsafe or unavailable to send to."""
 
-    def __init__(self, reason, identity):
+    def __init__(self, reason, identity, delivery_status):
         super().__init__(reason)
         self.identity = identity
+        self.delivery_status = delivery_status
 
 
 @contextlib.contextmanager
@@ -185,6 +186,10 @@ def account(config: dict[str, Any], name: str) -> dict[str, Any]:
     if kind == "muse" and "assistant" in value and (
             not isinstance(value["assistant"], str) or not value["assistant"].strip()):
         raise WindError("Muse assistant must be the assistant's name as the app shows it")
+    if kind == "muse" and value.get("default_chat", "side") not in ("side", "main"):
+        raise WindError("Muse default_chat must be side or main")
+    if kind == "muse" and value.get("default_chat") == "main" and not value.get("assistant"):
+        raise WindError("pin the Muse assistant name before selecting main chat as the default")
     if kind == "grokbot":
         sources = [key for key in ("api_key_env", "api_key_file") if value.get(key)]
         if len(sources) != 1 or not isinstance(value[sources[0]], str):
@@ -634,7 +639,10 @@ def account_status(config, name):
             saved = muse.read_state(path) if path.exists() else {}
             if saved.get("open") or saved.get("unread"):
                 action = remote_action(config, profile, "check")
-                raise WindError(f"Muse delivery pending. Run {action} before another send.")
+                delivery = "pending" if saved.get("confirmed") else "uncertain"
+                return {"name": name, "state": "BLOCKED", "delivery_ready": False,
+                        "delivery_status": "retry_notice" if saved.get("retry_notice") else delivery,
+                        "error": muse.pending_hint(saved, action)}
         result = auth_status(profile, check_limits=True)
         verified = profile.get("kind", "claude") == "claude" or bool(result.get("identity_verified"))
         row = {"name": name, "state": "READY" if verified else "AUTH",
@@ -642,6 +650,12 @@ def account_status(config, name):
                "client": result["authMethod"], "identity_verified": verified}
         if result.get("signed_in") is True:
             row["signed_in"] = True
+        if result.get("delivery_status"):
+            row["delivery_status"] = result["delivery_status"]
+            if result["delivery_status"] == "pending":
+                action = remote_action(config, profile, "check")
+                row.update(state="BLOCKED", delivery_ready=False,
+                           error=f"Grok Bot reply pending. Run {action}. Never resend.")
         if result.get("spent"):
             reset = result.get("reset")
             row.update(state="LIMIT", error="No remaining Codex allowance" + (f" ({reset})" if reset else ""))
@@ -649,7 +663,7 @@ def account_status(config, name):
     except DeliveryBlocked as exc:
         return {"name": name, "state": "BLOCKED", "client": exc.identity["authMethod"],
                 "identity_verified": bool(exc.identity.get("identity_verified")),
-                "delivery_ready": False, "error": str(exc)}
+                "delivery_ready": False, "delivery_status": exc.delivery_status, "error": str(exc)}
     except (WindError, OSError, subprocess.SubprocessError, ValueError) as exc:
         canonical = config.get("aliases", {}).get(name, name)
         kind = config["accounts"].get(canonical, {}).get("kind")
@@ -921,6 +935,10 @@ def command_run(args: argparse.Namespace) -> int:
             raise WindError("resume requires a native session UUID") from None
     if getattr(args, "main_chat", False) and profile.get("kind") != "muse":
         raise WindError("--main-chat is only available for Muse")
+    if getattr(args, "side_chat", False) and profile.get("kind") != "muse":
+        raise WindError("--side-chat is only available for Muse")
+    if profile.get("kind") == "muse" and not getattr(args, "side_chat", False):
+        args.main_chat = bool(args.main_chat or profile.get("default_chat") == "main")
     if getattr(args, "detach", False) and profile.get("kind") != "muse":
         raise WindError("--detach is only available for Muse")
     kind = profile.get("kind", "claude")
@@ -1441,6 +1459,7 @@ def grokbot_readiness(profile, bot):
     path = grokbot_state(profile, bot)
     if not path.exists():
         status["subscriptionType"] = "Grok Bot (identity only, chat untested)"
+        status["delivery_status"] = "untested"
         return status
     state = load_grokbot_state(path)
     try:
@@ -1448,14 +1467,17 @@ def grokbot_readiness(profile, bot):
     except WindError as exc:
         if not status["identity_verified"]:
             raise
-        raise DeliveryBlocked("Grok Bot identity matched. " + str(exc), status) from None
+        reason = "route_missing" if isinstance(exc, GrokBotRouteMissing) else "unavailable"
+        raise DeliveryBlocked("Grok Bot identity matched. " + str(exc), status, reason) from None
     seq = str(page.get("latestUpdatedSeq"))
     if (not isinstance(page.get("entries"), list) or not re.fullmatch(r"-1|[0-9]{1,30}", seq) or
             int(seq) < int(state["cursor"])):
         raise WindError("Grok Bot returned no readable conversation page")
     status["subscriptionType"] = "Grok Bot (chat readable)"
+    status["delivery_status"] = "readable"
     if state.get("open") or state.get("unread"):
         status["subscriptionType"] += " · pending, use grokbot check"
+        status["delivery_status"] = "pending"
     return status
 
 
@@ -2032,8 +2054,9 @@ Use 'second-wind COMMAND --help' for options. A dry run sends nothing.""")
     access.add_argument("--review", action="store_true")
     access.add_argument("--work", action="store_true")
     run.add_argument("--bot")
-    run.add_argument("--main-chat", action="store_true",
-                     help="Muse: send in the main chat, not a new side chat")
+    chat = run.add_mutually_exclusive_group()
+    chat.add_argument("--main-chat", action="store_true", help="Muse: use the main conversation for this task")
+    chat.add_argument("--side-chat", action="store_true", help="Muse: use a new side chat for this task")
     run.add_argument("--detach", action="store_true",
                      help="Muse: return on confirmed delivery. Collect the reply with muse check.")
     run.add_argument("--model")

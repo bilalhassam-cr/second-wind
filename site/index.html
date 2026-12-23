@@ -82,6 +82,10 @@
   dd {font-size:.94rem;color:var(--soft)}
   footer {border-top:1px solid var(--line);padding:1.35rem 0 2rem;flex-wrap:wrap}
   .hint {margin-top:.8rem}
+  .assistant-help {border-top:1px solid var(--line);margin-top:1.1rem}
+  .assistant-help summary {cursor:pointer;color:var(--accent);padding:.9rem 0;font-weight:570;line-height:1.35}
+  .assistant-help p {font-size:.94rem;margin-bottom:.65rem;overflow-wrap:anywhere}
+  .assistant-help code {font-size:.88rem}
   @media (max-width:50rem) {
     .install,.reference {grid-template-columns:1fr;gap:1.55rem}
     .options {grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:1.15rem}
@@ -215,6 +219,19 @@ cd second-wind &amp;&amp;
          Muse and Grok Bot receive review instructions and keep their own app permissions.</p>
       <p class="hint">If a reply is pending, check the original conversation before doing anything else.
          <a href="https://github.com/bilalhassam-cr/second-wind/blob/main/second-wind/references/assistants.md">Recover a reply</a></p>
+      <details class="assistant-help" id="assistant-checks">
+        <summary>Check Muse or Grok Bot before a handoff</summary>
+        <p><strong>Muse</strong> &nbsp; Open the intended chat on your Mac and run <code>./wind muse doctor</code>.
+          Finish any draft first. If a request is pending, wait for its caller to finish and use
+          <code>./wind muse check</code> to collect a late reply. A retry notice needs your attention.</p>
+        <p><strong>Grok Bot</strong> &nbsp; Replace the example name in
+          <code>./wind grokbot doctor --desktop --bot "Assistant"</code>.
+          On Mac this checks the visible chat, draft and usage limit without sending anything.</p>
+        <p>To have Grok Bot request a Claude or Codex review, run <code>./wind bridge local --check</code>
+          if you already have a bridge. For your first connection,
+          <a href="https://github.com/bilalhassam-cr/second-wind/blob/main/second-wind/references/bot-bridge.md#use-a-direct-desktop-review">set up a desktop review</a>
+          without a bot API key or background service.</p>
+      </details>
     </div>
   </section>
 </main>
@@ -234,7 +251,7 @@ cd second-wind &amp;&amp;
     grok: "Use a signed-in Grok CLI. Grok Bot has its own setup.",
     cursor: "Sign in with the cursor-agent command first.",
     muse: "Open a chat in the signed-in Muse app. The check needs macOS Accessibility.",
-    grokbot: "Prepare a private link for the primary bot. On Mac, check the open chat with ./wind grokbot doctor --desktop --bot NAME. You choose when to send."
+    grokbot: "Prepare a private link for your primary bot. You choose whether to send. See the checks below for desktop reviews."
   }
   const restart = {
     codex: "Restart Codex and select Second Wind.",

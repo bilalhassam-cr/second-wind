@@ -57,9 +57,17 @@ choose **one** way to send. Running both sends two tasks.
 | Inspect the chat currently on screen | `"$SW" muse read --last 5` |
 | Prepare a manual review message | `"$SW" muse draft --prompt-file task.txt` |
 
-A normal send opens a side chat. `--main-chat` targets the main conversation
-explicitly. The workspace option records where you asked from. Include the
-needed context in the message. The app gets no automatic file attachment.
+New profiles use separate side chats. `--main-chat` targets the main conversation
+for one request. `--side-chat` chooses a new side chat for one request. The
+workspace option records where you asked from. Include the needed context
+in the message. The app gets no automatic file attachment.
+
+If the person explicitly wants all handoffs for a pinned assistant in the
+same conversation, use `"$SW" muse setup --default-chat main`. This shares
+the main chat's history. Run `"$SW" run muse --review --dry-run` to see
+the destination before sending. Restore separate chats with
+`"$SW" muse setup --default-chat side`. Changing the assistant resets the
+preference. Never move a pending request or repeat it in another chat.
 
 A detached receipt means the tagged prompt appeared in the chat. **The reply
 is still pending.** `check` looks for that tag in the open or restored chat
@@ -70,6 +78,11 @@ in Muse before checking again.
 
 ### When delivery is unclear
 
+* **Message visible** means Muse displayed the tagged request. Look for an
+  actual reply before treating the task as complete. If another caller is
+  collecting it, let that caller finish. A **Try again** notice leaves the
+  original request pending. Inspect it in Muse. Second Wind never presses
+  the retry button or treats notice text as a reply.
 * **A draft, busy chat or unknown screen** means you should inspect the app
   first. Second Wind checks the composer, assistant and conversation again
   immediately before pressing Send. It leaves unrelated drafts alone.
@@ -179,7 +192,9 @@ replies. These are different actions. A local drop cannot cancel remote work.
 
 The [optional reverse bridge](bot-bridge.md) can start and resume Claude or
 Codex CLI sessions from a specific bot. It needs separate, explicit permission
-for the bot, accounts, workspace roots and allowed modes. It relies on the
-same legacy routes. `bridge status` inspects the local worker. `bridge poll`
+for the bot, accounts, workspace roots and allowed modes. For a desktop
+review use [the direct command](bot-bridge.md#use-a-direct-desktop-review).
+It works without the old API. `bridge status --local` lists recent direct
+reviews. `bridge status` inspects an existing polling worker. `bridge poll`
 can execute real work, and `bridge start` installs or refreshes a service.
 Do not use either as a connection test.

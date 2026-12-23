@@ -106,7 +106,11 @@ message. A workspace path alone does not give a remote bot access to files.
 
 * **Muse**. Run `muse doctor` first. Respect macOS Accessibility decisions,
   existing drafts, busy windows, unexpected screens and approval cards.
-  The default is a new side chat. Use `--main-chat` only on request.
+  A new profile uses a fresh side chat. Check the preview for a saved
+  preference. Use `--main-chat` or `--side-chat` for an explicit one-off
+  choice. Only save `muse setup --default-chat main` on request because
+  future handoffs share the main conversation. Never retry in another
+  chat or press Try again on the user's behalf.
   `run muse --review --prompt-file PATH --detach` waits for delivery only.
   Collect with `muse check --wait 30`. Only the user may allow or deny an
   approval in Muse. `muse draft --prompt-file PATH` prepares local text.
@@ -130,8 +134,12 @@ message. A workspace path alone does not give a remote bot access to files.
   bots, named accounts, roots and modes. `--allow-work` enables implementation.
   Show `bridge instructions` before sending them. Never replay an uncertain
   model task or claim that a CLI session opened a desktop chat tab.
-  For a configured bot with desktop command access, `bridge local --check`
-  checks policy only. `bridge local --instructions` describes a synchronous
+  For a bot with desktop command access, `bridge local --check` checks
+  policy only. Existing policies work as they are. For a new desktop
+  connection use `bridge setup --local-only` with an explicitly authorised
+  bot, account and project folder. It needs no key and permits reviews only.
+  `bridge status --local` shows direct review receipts without task text.
+  `bridge local --instructions` describes a synchronous
   review request. Keep these requests out of chat and never transfer a
   pending network job to a local session. Leave existing approval rules intact.
 

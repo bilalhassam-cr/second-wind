@@ -112,8 +112,9 @@ Substitute a configured account name where appropriate. Check these cases.
 | Claude Code | Native `/model` choices and update notices for one account. The user's custom picker survives. No probes unless explicitly requested. |
 | Antigravity | Named homes retain independent sign-ins and counters. Compare the installed client's `agy usage --json` with the cached display. |
 | Grok CLI and Cursor | Compare `/usage` with parsed values. A trust prompt or changed screen should produce a useful error. |
-| Muse | With a chat already open, `./wind muse doctor` should report the permission or window state without typing or pressing Send. |
-| Grok Bot | `./wind grokbot doctor` checks the identity and saved conversation where available. A working identity endpoint alone is insufficient. |
+| Muse | With a chat already open, `./wind muse doctor` reports permission, pending work or a protected draft without typing or pressing Send. Check fresh side and main chats independently. Verify a reply against its request ID. A message appearing in the window alone is insufficient. |
+| Grok Bot | `./wind grokbot doctor` checks a saved conversation independently of its owner. On macOS use `./wind grokbot doctor --desktop --bot "Assistant"` with the intended bot name. Check empty, busy and capped composers separately. |
+| Direct bridge | Use synthetic CLI clients for `bridge setup --local-only`. Verify `bridge local --check` works with no bot API key and produces no request. Confirm duplicate IDs across transports cannot run twice. Check `bridge status --local` contains no prompt, reply, native ID or workspace. |
 
 Check skill discovery after restarting both hosts. In Codex select the skill
 or use `$second-wind` in the CLI. In Claude Code use `/second-wind`. Compare

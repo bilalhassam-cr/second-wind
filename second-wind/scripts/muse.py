@@ -20,6 +20,8 @@ import muse_window
 
 
 WAITING = {
+    "retry": "Muse showed Try again for this message. Delivery may have failed. "
+             "Inspect the conversation. Never resend automatically.\n",
     "approval": "Delivered. Muse is waiting for your approval in its window: allow or deny it there, "
                 "then collect with check; never resend.\n",
     "moved": "Delivered. Muse was moved to another chat before the reply was read. Collect with check; never resend.\n",
@@ -44,10 +46,12 @@ def inspect_window(profile):
     except muse_window.MuseError as exc:
         if profile.get("assistant") and profile["assistant"] in screen.names:
             reason = str(exc)
+            blocked = "approval" if screen.approval else "busy" if screen.busy else "in_use"
             if screen.draft and not screen.approval and not screen.busy:
                 reason = "Draft protected. Finish it or show an empty chat before sending."
+                blocked = "draft"
             raise sw.DeliveryBlocked("Muse assistant matched. " + reason,
-                                     dict(status_of(profile), identity_verified=True)) from None
+                                     dict(status_of(profile), identity_verified=True), blocked) from None
         raise
     return screen
 
@@ -93,6 +97,17 @@ def mark_read(state):
         state["unread"] = []
 
 
+def pending_hint(state, action):
+    """Report the saved receipt without opening a chat or consuming a reply."""
+    if state.get("retry_notice"):
+        return WAITING["retry"].strip()
+    if state.get("confirmed"):
+        receipt = "Message visible in Muse. Reply pending."
+    else:
+        receipt = "Muse delivery is unconfirmed."
+    return f"{receipt} Let any active caller finish, then run {action} if still pending. Never resend."
+
+
 def doctor(args):
     """Check the host and the existing window without opening or changing a chat."""
     if sw.config_path().exists():
@@ -109,7 +124,8 @@ def doctor(args):
         path = state_path(profile)
         state = read_state(path) if path.exists() else {}
         if state.get("open") or state.get("unread"):
-            print(f"PENDING  Run {sw.remote_action(cfg, profile, 'check')} to collect [{state['tag']}]. Never resend.")
+            hint = pending_hint(state, sw.remote_action(cfg, profile, "check"))
+            print(f"PENDING  [{state['tag']}] {hint}")
             return 3
     try:
         inspect_window(profile)
@@ -123,7 +139,8 @@ def doctor(args):
     if not profile:
         print("AVAILABLE  Muse chat is visible. Use muse setup --assistant NAME to pin it.")
     else:
-        print("READY  Muse chat and assistant matched." if profile.get("assistant") else
+        chat = "main chat" if profile.get("default_chat") == "main" else "new side chat"
+        print(f"READY  Muse chat and assistant matched. Default destination: {chat}." if profile.get("assistant") else
               "AUTH  Muse chat is visible. No assistant name is pinned.")
     return 0
 
@@ -214,7 +231,8 @@ def run(args, config, profile):
 
             initial = window.send(prompt, tag, main=state["main"], sending=sending)
             phase = "after"
-            state.update(title=window.title, saw_busy=window.saw_busy, confirmed=True, unread=initial or [])
+            state.update(title=window.title, saw_busy=window.saw_busy, confirmed=True, unread=initial or [],
+                         retry_notice=window.retry_seen)
             sw.save_grokbot_state(spot, state)
 
             def checkpoint(fresh):
@@ -222,10 +240,13 @@ def run(args, config, profile):
                     state.update(unread=list(fresh), title=window.title)
                     sw.save_grokbot_state(spot, state)
 
-            if args.detach:
+            if window.retry_seen:
+                outcome = "retry"
+            elif args.detach:
                 outcome = "detached"
             else:
                 texts, outcome = window.collect(tag, 0, window.deadline, checkpoint, minimum=len(state["unread"]))
+                state["retry_notice"] = outcome == "retry"
         except muse_window.NotSent as exc:
             if phase == "sending":
                 # The last verification failed after writing the recovery
@@ -375,6 +396,7 @@ def check(args):
                 print(diagnostics.rstrip(), file=sys.stderr)
             if not interrupted and outcome != "error":
                 mark_read(state)
+                state["retry_notice"] = outcome == "retry"
                 if window:
                     state["saw_busy"] = window.saw_busy
                 if outcome == "settled":
@@ -403,15 +425,22 @@ def setup(args):
     if existing and existing.get("kind") != "muse":
         raise sw.WindError("account name belongs to another client kind")
     if existing:
-        if not args.assistant and existing.get("assistant"):
-            profile["assistant"] = existing["assistant"]
+        # A display-name update must not discard other per-profile settings.
+        profile = dict(existing, **profile)
         if not args.label:
             profile["label"] = existing["label"]
+    if args.default_chat:
+        profile["default_chat"] = args.default_chat
+    elif existing and existing.get("assistant") != profile.get("assistant"):
+        # An opt-in to use the main conversation belongs to one assistant.
+        profile.pop("default_chat", None)
+    if existing:
         path = state_path({"_role": name})
-        if path.exists() and existing.get("assistant") != profile.get("assistant"):
+        if path.exists() and (existing.get("assistant") != profile.get("assistant")
+                              or existing.get("default_chat", "side") != profile.get("default_chat", "side")):
             state = read_state(path)
             if state.get("open") or state.get("unread"):
-                raise sw.WindError("collect the pending Muse task before changing assistant")
+                raise sw.WindError("collect the pending Muse task before changing assistant or default chat")
     data["accounts"][name] = profile
     checked = sw.account(sw.normalise_config(data), name)
     # Proved against the window before anything is written.
@@ -423,6 +452,8 @@ def setup(args):
 
 def command(args):
     try:
+        if args.default_chat and args.action != "setup":
+            raise sw.WindError("--default-chat is only for muse setup")
         if args.action == "draft":
             _, prompt = prepare_prompt(sw.read_prompt(args.prompt_file), "review")
             print(prompt.rstrip("\n"))
@@ -480,5 +511,7 @@ def add_parser(commands):
     muse.add_argument("--wait", type=float, default=30)
     muse.add_argument("--account", dest="setup_account")
     muse.add_argument("--assistant", help="the assistant's name as the app shows it; pins the account to it")
+    muse.add_argument("--default-chat", choices=("side", "main"),
+                      help="setup only. Save a preferred destination for this assistant. New profiles use side.")
     muse.add_argument("--label")
     muse.set_defaults(handler=command)
