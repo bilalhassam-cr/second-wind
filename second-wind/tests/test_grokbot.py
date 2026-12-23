@@ -34,6 +34,7 @@ class GrokBotTests(unittest.TestCase):
         self.drop_send = False
         self.delay_session = 0
         self.delay_send = 0
+        self.send_gate = None
         self.neither = self.bad_body = False
         self.delivery = 'accepted_temporal'
         self.reply_text = 'finished'
@@ -79,6 +80,12 @@ class GrokBotTests(unittest.TestCase):
                               'createdAtMs': owner.created_value if owner.created else 0,
                               'echo': owner.env['TEST_BOT_KEY']}
                 elif path.path.endswith('/messages'):
+                    if owner.send_gate is not None:
+                        started, release = owner.send_gate
+                        started.set()
+                        if not release.wait(timeout=20):
+                            self.send_error(504)
+                            return
                     if owner.delay_send:
                         time.sleep(owner.delay_send)
                     owner.messages.append(body)
@@ -222,17 +229,19 @@ class GrokBotTests(unittest.TestCase):
         self.assertEqual(self.messages, [])
 
     def test_two_harnesses_cannot_send_or_clear_the_same_bot_concurrently(self):
-        self.delay_send = 0.6
+        # Keep the first send in flight until both contenders have tried.
+        # A fixed delay can expire while their Python interpreters start.
+        started, release = self.send_gate = threading.Event(), threading.Event()
         first = subprocess.Popen([sys.executable, str(RUNNER), 'run', 'team', '--review',
                                   '--workspace', str(self.root), '--prompt-file', str(self.prompt)],
                                  env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
-            deadline = time.monotonic() + 3
-            while not any(path.endswith('/messages') for _, path, *_ in self.calls) and time.monotonic() < deadline:
-                time.sleep(.01)
+            self.assertTrue(started.wait(timeout=10), 'first send never reached the test server')
             self.assertIn('already in use', self.run_bot('--review').stderr)
             self.assertIn('already in use', self.cli('grokbot', 'drop').stderr)
+            self.assertIsNone(first.poll())
         finally:
+            release.set()
             out, err = first.communicate(timeout=5)
         self.assertEqual(first.returncode, 0, err)
         self.assertEqual(len(self.messages), 1)

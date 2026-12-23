@@ -545,9 +545,15 @@ def last_known(text):
     """Why Claude showed old figures and how old, in its own words: " (rate
     limited - try again in a moment), so it showed the ones from 44m ago".
     Empty when the line cannot be read."""
-    found = re.search(STALE + r"\s+as\s+of\s+([^(\n]+?)\s*\(([^)\n]*)\)",
+    found = re.search(STALE + r"\s+as\s+of[ \t]+([^()\n]+?)[ \t]*\(([^)\n]*)\)",
                       text, re.I)
     if not found:
+        # A narrow or partially redrawn terminal can split the message.
+        # Recover only the clock, never arbitrary text on later lines.
+        clock = re.search(STALE + r"\s+as\s+of\s+[^()]{1,60}\(\s*rate\s+limited\s+until\s+"
+                          r"(1[0-2]|0?[1-9]):([0-5]\d)\s*([ap]m)\b", text, re.I)
+        if clock:
+            return " (rate limited until %s:%s%s)" % clock.groups()
         return ""
     why = " ".join(found.group(2).replace("\u2014", "-").split())
     age = " ".join(found.group(1).split())

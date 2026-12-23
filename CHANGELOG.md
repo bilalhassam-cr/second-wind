@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.0.3 · 23 December 2026
+
+* Use `muse link` to find the last side chat in your browser. Second Wind
+  checks the assistant, original message and thread address in the Mac app
+  before printing a private link. It leaves unread replies for `muse check`.
+* When Claude gives a retry time for its usage panel, scheduled and
+  post-task checks wait until then. `usage` shows the wait separately from
+  sign-in problems. The previous reading keeps its original age.
+* Health reports now handle truncated characters in old failure logs.
+  A damaged log line could hide a sign-in warning for a different account.
+* The setup guide shows how to make the skill available from a second
+  Claude or Codex profile while keeping each sign-in separate.
+
 ## 2.0.2 · 23 December 2026
 
 * `muse test` shows an offline preview. `muse test --send` sends one

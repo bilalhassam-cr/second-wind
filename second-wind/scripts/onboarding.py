@@ -289,6 +289,10 @@ def usage_row(name, profile, cfg, now):
     status = swlib.status_kind(key)
     if status not in ("ok", "none"):
         row["last_check"] = status
+    if status == "rate-limited":
+        retry = swlib.claude_usage_retry_at(key, now=now)
+        if retry:
+            row["usage_retry_at"] = retry
     if state not in ("fresh", "stale"):
         row["state"] = "expired" if state == "dead" else "unknown"
         return row
@@ -403,7 +407,11 @@ def usage(args):
         rows.append(row)
         if not args.json:
             print(f"{name:<18}  {usage_line(row)}")
-            if name in errors:
+            if row.get("last_check") == "rate-limited":
+                retry = row.get("usage_retry_at")
+                until = time.strftime(" until %H:%M", time.localtime(retry)) if retry else ""
+                print("  Claude temporarily limited usage checks%s. Check sign-in with status %s." % (until, name))
+            elif name in errors:
                 print(f"  {errors[name]}")
             elif row.get("last_check"):
                 print(f"  Last check failed ({row['last_check']}).")

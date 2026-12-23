@@ -183,6 +183,24 @@ class Start(unittest.TestCase):
         self.assertIn("primary Claude Code", done.stdout)
         self.assertNotIn("Traceback", done.stderr)
 
+    def test_usage_throttle_does_not_invalidate_a_signed_in_account(self):
+        self.run_cli("init", "claude", "--name", "editor")
+        then = int(time.time()) - 700
+        retry = time.strftime("%I:%M%p", time.localtime(then + 3600))
+        report = self.state / "refresh-status-named-editor.txt"
+        report.write_text("FAILED: Claude could not get fresh figures for this "
+                          "account (rate limited until %s)." % retry)
+        os.utime(report, (then, then))
+        row = json.loads(self.run_cli("usage", "editor", "--json"))["accounts"][0]
+        self.assertEqual(row["last_check"], "rate-limited")
+        self.assertGreater(row["usage_retry_at"], time.time())
+        self.assertIn("limited usage checks until", self.run_cli("usage", "editor"))
+        self.assertIn("READY", self.run_cli("status", "editor"))
+        health = json.loads(self.run_cli("health", "--quick", "--json"))
+        problem = next(f for f in health["findings"] if f["code"] == "rate-limited")
+        self.assertNotIn("buttons", problem)
+        self.assertIn("rate limited", report.read_text())
+
     def test_named_login_verifies_the_right_profile_and_does_not_repin(self):
         folder = self.home / "separate profile"
         folder.mkdir()

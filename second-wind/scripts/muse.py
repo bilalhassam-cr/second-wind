@@ -542,6 +542,25 @@ def _command(args):
     if args.action == "check":
         return check(args)
     config, profile = pick(args)
+    if args.action == "link":
+        spot = state_path(profile)
+        if not spot.exists():
+            raise sw.WindError("No tracked Muse conversation for this account.")
+        state = read_state(spot)
+        if state.get("main") is not False:
+            raise sw.WindError("Only a tracked side chat has its own Muse link.")
+        if state.get("confirmed") is not True:
+            raise sw.WindError("Delivery is unconfirmed. Use " + sw.remote_action(config, profile, "check")
+                               + " to locate the message. Do not resend.")
+        if not profile.get("assistant"):
+            raise sw.WindError("Set the assistant name with muse setup before looking up a link.")
+        window = open_window(profile)
+        try:
+            link = window.job_link(state["title"], state["tag"])
+        finally:
+            window.restore(allow_busy=False)
+        print(link)
+        return 0
     if args.action == "drop":
         # For a job that will never settle, such as one left at an approval
         # card. Nothing is sent or pressed; the chat stays in Muse.
@@ -572,7 +591,8 @@ def _command(args):
 def add_parser(commands):
     muse = commands.add_parser("muse", help="talk to the assistant in the Muse desktop app", allow_abbrev=False)
     muse.add_argument("account", nargs="?")
-    muse.add_argument("action", choices=("doctor", "test", "draft", "read", "check", "drop", "screen", "setup"))
+    muse.add_argument("action", choices=("doctor", "test", "draft", "read", "check", "link", "drop", "screen", "setup"),
+                      help="link prints the private URL of the last verified side chat")
     muse.add_argument("--send", action="store_true",
                       help="test only. Send one connection check in a new side chat. Without this flag test previews.")
     muse.add_argument("--prompt-file", help="draft: print a review prompt locally from a file or - for stdin")

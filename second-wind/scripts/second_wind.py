@@ -1226,7 +1226,8 @@ def command_run(args: argparse.Namespace) -> int:
         roles = [role] + (["primary"] if "primary" in swlib.enabled_roles(config) else [])
         refresh_usage(profile, roles, always=[role] if out_of_allowance else [])
     elif (config.get("version") == 4 and role in swlib.named_readers(config)
-          and os.environ.get("SW_NO_REFRESH") != "1" and (out_of_allowance or not swlib.recently_read(cache))):
+          and os.environ.get("SW_NO_REFRESH") != "1"
+          and not swlib.recently_read(cache, seconds=0 if out_of_allowance else 300)):
         with open(os.devnull, "w") as sink:
             subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "usage", role, "--refresh"],
                              env=swlib.client_env(), stdin=subprocess.DEVNULL, stdout=sink, stderr=sink,
@@ -1249,7 +1250,7 @@ def refresh_usage(profile: dict[str, Any], roles: list[str], always: list[str] |
         return []
     import swlib
     due = [role for role in dict.fromkeys(roles)
-           if role in (always or []) or not swlib.recently_read(role)]
+           if not swlib.recently_read(role, seconds=0 if role in (always or []) else 300)]
     if not due:
         return []
     refresh = Path(__file__).resolve().with_name("usage-refresh.sh")

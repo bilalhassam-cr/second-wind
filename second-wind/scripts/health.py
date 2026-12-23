@@ -16,7 +16,6 @@ Wind's own state files, and with the full report the timer's state. Exit 0 when
 nothing needs the user, 1 when something does.
 """
 import argparse
-import calendar
 import glob
 import json
 import os
@@ -46,10 +45,6 @@ def script(name, runner="python3"):
     return '%s "%s"' % (runner, path)
 
 
-def failures_path():
-    return os.path.join(swlib.sw_home(), "log", "refresh-failures.log")
-
-
 def update_check_path():
     return os.path.join(swlib.sw_home(), "update-check.json")
 
@@ -59,19 +54,7 @@ def failure_streak(role, since):
     which is when it last had a good reading. The log holds failures only, so
     everything after the last good reading is one unbroken run."""
     count, first = 0, None
-    try:
-        with open(failures_path()) as handle:
-            lines = handle.readlines()[-4000:]
-    except OSError:
-        return 0, None
-    for line in lines:
-        parts = line.split(" ", 2)
-        if len(parts) < 3 or parts[1] != role:
-            continue
-        try:
-            stamp = calendar.timegm(time.strptime(parts[0], "%Y-%m-%dT%H:%M:%SZ"))
-        except ValueError:
-            continue
+    for stamp, _ in swlib.logged_failures(role):
         if stamp > since:
             count += 1
             first = stamp if first is None else min(first, stamp)
@@ -196,9 +179,6 @@ def role_findings(role, cfg, now):
     kind = swlib.status_kind(message=message)
     state = swlib.freshness(role, now=now, cfg=cfg)
     usage = swlib.load_usage(role)
-    last_good = swlib.number(usage.get("cached_at")) or 0
-    count, first = failure_streak(role, last_good)
-    lasting = " (%d failed readings since %s)" % (count, day(first)) if count > 1 else ""
     if kind in ("ok", "none") and state in ("fresh", "stale"):
         if swlib.spent(role, usage, now=now, cfg=cfg):
             note = swlib.spent_reset_note(role, usage)
@@ -206,6 +186,9 @@ def role_findings(role, cfg, now):
                         "what": "Out of allowance%s." % (", %s" % note if note else ""),
                         "fix": "Jobs sent to it are refused until it resets. Choose another account."})
         return out
+    last_good = swlib.number(usage.get("cached_at")) or 0
+    count, first = failure_streak(role, last_good)
+    lasting = " (%d failed readings since %s)" % (count, day(first)) if count > 1 else ""
     if kind == "login":
         out.append({"level": FIX, "code": "login", "who": label,
                     "what": "Signed out%s." % lasting, "fix": login_fix(role, cfg),
@@ -224,6 +207,10 @@ def role_findings(role, cfg, now):
         out.append({"level": FIX, "code": "parser", "who": label,
                     "what": "The client's usage panel changed and this version cannot read it%s." % lasting,
                     "fix": "Update Second Wind with `" + script("update.py") + "`."})
+    elif kind == "rate-limited":
+        out.append({"level": NOTE, "code": kind, "who": label,
+                    "what": said(message),
+                    "fix": "Wait for the next usage check. No sign-in is needed for this notice."})
     elif kind == "failed":
         level, code, fix = classify_failure(message)
         if code == "login":
@@ -278,6 +265,10 @@ def named_findings(cfg, now):
                         "fix": "Check this profile before sending work. Restore its original sign-in.",
                         "buttons": [{"label": "Sign in again",
                                      "command": "%s login %s" % (script("second_wind.py"), name)}]})
+        elif state == "rate-limited":
+            out.append({"level": NOTE, "code": state, "who": label, "account": name,
+                        "what": "Claude temporarily limited usage checks.",
+                        "fix": "Wait for the next usage check. No sign-in is needed for this notice."})
         elif state not in ("none", "ok"):
             level, code, _ = classify_failure(message)
             out.append({"level": FIX if state in ("trust", "parser") else level, "who": label,

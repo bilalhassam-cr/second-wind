@@ -1283,9 +1283,9 @@ def account_row(role, cfg):
     state = swlib.freshness(role, cfg=cfg)
     kind = swlib.status_kind(role)
     # "none" means no status file, which is the ordinary case: statusline.sh
-    # writes a reading without writing a status. Only the four real faults
-    # override what the reading itself says.
-    problem = kind in ("login", "nologin", "trust", "parser", "failed")
+    # writes a reading without writing a status. Throttled usage checks can
+    # still leave valid figures from an earlier reading.
+    problem = kind not in ("ok", "none")
     blocking = kind in ("login", "nologin", "trust", "parser")
     live = state in ("fresh", "stale") and not blocking
     head = swlib.headroom(role, usage) if live else None

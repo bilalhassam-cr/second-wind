@@ -795,6 +795,8 @@ class WindowTests(unittest.TestCase):
 
 
 class RunnerTests(unittest.TestCase):
+    thread = 'https://muse.ai/thread/12345678-1234-4abc-9ef0-123456789abc'
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
@@ -832,6 +834,101 @@ class RunnerTests(unittest.TestCase):
 
     def state(self):
         return json.loads(next(self.home.glob('muse-*.json')).read_text())
+
+    def link_fixture(self):
+        self.assertEqual(self.run_job('--review')[0], 0)
+        self.app.actions.clear()
+        self.page = self.thread + '?from=test#anchor'
+        draw = self.app.tree
+
+        def with_url():
+            root = draw()
+            page = next(n for n in root.walk() if n.role == 'AXWebArea')
+            page.url = self.page if self.app.current else 'https://muse.ai/'
+            return root
+
+        self.app.tree = with_url
+
+    def test_link_finds_the_original_turn_without_reading_or_resending_it(self):
+        self.link_fixture()
+        before = self.state()
+        self.assertEqual(self.cli('muse', 'link', '--account', 'muse'), (0, self.thread + '\n', ''))
+        self.assertEqual(self.state(), before)
+        self.assertEqual(self.app.current, 0)
+        self.assertEqual(self.app.actions, [('focus', 'Job 2'), ('return', 2), ('press', 'Main chat')])
+        self.app.current = 2
+        self.app.actions.clear()
+        self.assertEqual(self.cli('muse', 'link'), (0, self.thread + '\n', ''))
+        self.assertEqual(self.app.actions, [])
+        for action in ('doctor', 'screen', 'test'):
+            self.assertNotIn(self.thread, str(self.cli('muse', action)))
+        for path in self.home.rglob('*'):
+            if path.is_file():
+                self.assertNotIn(self.thread.encode(), path.read_bytes())
+
+    def test_link_refuses_unknown_main_and_unconfirmed_jobs(self):
+        self.assertNotEqual(self.cli('muse', 'link')[0], 0)
+        self.link_fixture()
+        state = self.state()
+        for fields in ({'main': True}, {'confirmed': False}, {'main': None}, {'confirmed': 1}):
+            next(self.home.glob('muse-*.json')).write_text(json.dumps(dict(state, **fields)))
+            code, out, _ = self.cli('muse', 'link')
+            self.assertNotEqual(code, 0)
+            self.assertEqual(out, '')
+        self.assertEqual(self.app.actions, [])
+
+    def test_link_never_uses_untrusted_urls_or_message_text(self):
+        self.link_fixture()
+        self.app.current = 2
+        self.app.chats[2]['messages'].append(('assistant', self.thread))
+        for page in ('', 'https://muse.ai/', 'https://muse.ai/thread/new',
+                     self.thread.replace('muse.ai', 'muse.ai.invalid'),
+                     self.thread.replace('muse.ai', 'guest:@muse.ai'),
+                     self.thread + '/more', self.thread[:-1], self.thread.replace('https:', 'http:')):
+            self.page = page
+            code, out, err = self.cli('muse', 'link')
+            self.assertNotEqual(code, 0, page)
+            self.assertEqual(out, '')
+            self.assertNotIn('https://', err)
+        self.assertEqual(self.app.actions, [])
+
+    def test_link_rechecks_the_assistant_and_protects_the_users_window(self):
+        self.link_fixture()
+        for attr, value in (('assistant', 'Other'), ('draft', 'My unsent text'), ('busy', True),
+                            ('used', True), ('approval', True)):
+            prior = getattr(self.app, attr)
+            setattr(self.app, attr, value)
+            code, out, _ = self.cli('muse', 'link')
+            self.assertNotEqual(code, 0, attr)
+            self.assertEqual(out, '')
+            self.assertEqual(getattr(self.app, attr), value)
+            setattr(self.app, attr, prior)
+        self.app.chats[1]['name'] = 'Job 2'
+        self.assertNotEqual(self.cli('muse', 'link')[0], 0)
+        self.assertEqual(self.app.actions, [])
+
+    def test_link_rejects_a_title_match_and_a_tag_quoted_by_the_assistant(self):
+        self.link_fixture()
+        text = self.app.chats[2]['messages'][0][1]
+        self.app.chats[2]['messages'] = [('assistant', text)]
+        code, out, _ = self.cli('muse', 'link')
+        self.assertNotEqual(code, 0)
+        self.assertEqual(out, '')
+        self.assertNotIn(('press', 'Send'), self.app.actions)
+
+    def test_link_detects_a_route_change_during_the_final_check(self):
+        self.link_fixture()
+        self.app.current = 2
+        draw = self.app.tree
+        def change_route():
+            root = draw()
+            self.page = self.thread if self.page.endswith('0') else self.thread[:-1] + '0'
+            return root
+        self.app.tree = change_route
+        code, out, err = self.cli('muse', 'link')
+        self.assertNotEqual(code, 0)
+        self.assertEqual(out, '')
+        self.assertIn('changed', err)
 
     def test_a_run_returns_the_reply_and_records_the_exchange(self):
         code, out, err = self.run_job('--review')

@@ -60,6 +60,18 @@ without printing the unexpected text. A late reply can still be verified
 with `"$SW" muse check --wait 30`. Keep the original chat and avoid a
 second send. If two titles match, open the one with the original ID yourself.
 
+### Find the conversation in a browser
+
+Run `"$SW" muse link` with the Mac app available. Second Wind can briefly
+switch to the last tracked side chat. It checks the pinned assistant, the
+original message tag and the app's address twice before printing a link.
+Open it in a browser signed in to the same Muse account. Keep it private.
+
+The command sends nothing and leaves pending replies for `muse check`.
+Main chat has no separate thread link. If the title changed or is shared by
+two chats, show the original side chat in Muse and run the command again.
+Older clients that hide the address cannot provide a verified link.
+
 ### Send once and collect later
 
 After checking the destination and authorising the contents of `task.txt`,

@@ -191,10 +191,28 @@ class Spacing(Home):
 
 
 class RefreshSpacing(Home):
-    def run_refresh(self, *flags):
+    def run_refresh(self, *flags, role="codex"):
         env = dict(os.environ, SW_HOME=str(self.sw_home), PATH="/usr/bin:/bin")
-        return subprocess.run(["/bin/sh", str(SCRIPTS / "usage-refresh.sh"), "--only", "codex", *flags],
+        return subprocess.run(["/bin/sh", str(SCRIPTS / "usage-refresh.sh"), "--only", role, *flags],
                               env=env, capture_output=True, text=True, timeout=120)
+
+    def test_timer_and_post_run_reads_honour_the_explicit_claude_retry_time(self):
+        from unittest import mock
+        self.config({"version": 4, "primary": {"label": "Work"}, "secondary": {"enabled": True},
+                     "refresh": {"workdir": str(self.root)}})
+        status = Path(swlib.status_path("secondary"))
+        then = time.time() - 600
+        clock = time.strftime("%I:%M%p", time.localtime(then + 3600))
+        notice = "FAILED: Claude could not get fresh figures for this account (rate limited until %s)" % clock
+        status.write_text(notice)
+        os.utime(status, (then, then))
+        self.assertEqual(self.run_refresh(role="secondary").returncode, 0)
+        self.assertEqual(status.read_text(), notice)
+        with mock.patch.dict(os.environ, SW_NO_REFRESH="0"), mock.patch.object(subprocess, "Popen") as start:
+            self.assertEqual(sw.refresh_usage({}, ["secondary"], always=["secondary"]), [])
+            start.assert_not_called()
+        self.run_refresh("--force", role="secondary")
+        self.assertIn("claude is not on PATH", status.read_text())
 
     def test_a_failing_role_is_not_retried_within_five_minutes_unless_forced(self):
         workdir = self.root / "workdir"

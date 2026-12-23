@@ -157,6 +157,43 @@ In Claude Code, use `/second-wind`. When a host cannot find the skill, check
 * A custom `SECOND_WIND_SKILL` points the calling assistant to a specific
   installed skill directory. It does not move the shared state.
 
+### Start from a second sign-in
+
+A working account can receive reviews even if its own command menu lacks
+Second Wind. Open the intended profile and look for `/second-wind` in
+Claude Code or `$second-wind` in the Codex CLI. If it appears, you are set.
+
+For example, to use a separate Claude Code sign-in on macOS or Linux, set
+`profile` to its directory. If it needs signing in, run
+`CLAUDE_CONFIG_DIR="$profile" claude auth login` and choose the intended
+account in the browser. Check the account before adding it to Second Wind.
+
+```sh
+profile="$HOME/.claude-personal"
+CLAUDE_CONFIG_DIR="$profile" claude auth status
+CLAUDE_CONFIG_DIR="$profile" claude
+```
+
+If the skill is missing in that profile, exit the client. Link just the
+installed skill into the profile. Replace `source_skill` if you installed
+elsewhere. The following example leaves an existing destination alone.
+
+```sh
+source_skill="$HOME/.claude/skills/second-wind"
+target="$profile/skills/second-wind"
+if [ -f "$source_skill/SKILL.md" ] && [ -d "$profile" ] &&
+   [ ! -e "$target" ] && [ ! -L "$target" ]; then
+  mkdir -p "$profile/skills" && ln -s "$source_skill" "$target"
+fi
+```
+
+For a separate Codex home, set `profile` to that directory and use the
+existing Codex skill path as `source_skill`. Check with
+`CODEX_HOME="$profile" codex login status` and restart with
+`CODEX_HOME="$profile" codex`. Each sign-in keeps its own credentials.
+The links follow updates to the original installation. If you remove that
+installation later, remove any extra links you made here.
+
 ## Upgrade and recovery
 
 1. Check `git status --short --branch` in the original checkout. Keep your

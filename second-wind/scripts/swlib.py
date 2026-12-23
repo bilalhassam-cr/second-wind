@@ -50,7 +50,7 @@ DEAD_SECONDS = 3600
 ANTIGRAVITY_DEAD_SECONDS = 7200
 DEFAULT_INTERVAL_MINUTES = 15
 CONFIG_VERSION = 4
-STATUS_KINDS = ("ok", "login", "nologin", "trust", "parser", "failed", "none")
+STATUS_KINDS = ("ok", "login", "nologin", "trust", "parser", "rate-limited", "failed", "none")
 
 
 # ---------------------------------------------------------------- paths
@@ -1545,6 +1545,33 @@ def load_usage(role):
         return {}
 
 
+def logged_failures(role, *, recent=False):
+    """Read this role's failures newest first. Older log lines can end
+    partway through a UTF-8 character. One such line must not hide every
+    profile's health findings.
+    """
+    try:
+        with open(os.path.join(sw_home(), "log", "refresh-failures.log"), "rb") as handle:
+            if recent:
+                # A hook looking for a retry time needs only the tail.
+                size = handle.seek(0, os.SEEK_END)
+                handle.seek(max(0, size - 32768))
+                if size > 32768:
+                    handle.readline()
+            lines = handle.readlines()[-4000:]
+    except OSError:
+        return
+    for line in reversed(lines):
+        parts = line.rstrip().split(b" ", 2)
+        if len(parts) != 3 or parts[1] != role.encode():
+            continue
+        try:
+            stamp = calendar.timegm(time.strptime(parts[0].decode("ascii"), "%Y-%m-%dT%H:%M:%SZ"))
+        except (ValueError, OverflowError):
+            continue
+        yield stamp, parts[2].decode("utf-8", errors="replace")
+
+
 def status(role):
     """The first line of the role's status file, when it is at least as new as
     the reading. An older status file describes a refresh the cache has already
@@ -1566,7 +1593,23 @@ def status(role):
         except (TypeError, ValueError):
             stamped = 0.0
         cache_time = max(os.path.getmtime(cache), stamped)
-    return message if status_time >= cache_time else ""
+    if status_time < cache_time:
+        return ""
+    # A later partial redraw can omit the retry time. Retain a still-active
+    # clock only across these exact, otherwise uninformative failures.
+    generic = "FAILED: Claude could not get fresh figures for this account."
+    if role in CLAUDE_ROLES and message.startswith(generic):
+        for stamp, previous in logged_failures(role, recent=True):
+            if stamp <= cache_time or stamp < status_time - 12 * 3600:
+                break
+            if previous.startswith(generic):
+                continue
+            retry = _claude_retry_clock(previous, stamp, status_time)
+            if retry:
+                clock = time.strftime("%I:%M%p", time.localtime(retry)).lstrip("0").lower()
+                message += " Previous check rate limited until %s." % clock
+            break
+    return message
 
 
 def status_kind(role=None, message=None):
@@ -1589,6 +1632,10 @@ def status_kind(role=None, message=None):
         return "trust"
     if "PARSER MISMATCH" in upper:
         return "parser"
+    if (upper.startswith(("FAILED: CLAUDE COULD NOT GET FRESH FIGURES FOR THIS ACCOUNT",
+                          "FAILED: CLAUDE COULD NOT LOAD THIS ACCOUNT'S USAGE FROM ITS SERVER"))
+            and "RATE LIMITED" in upper):
+        return "rate-limited"
     return "failed"
 
 
@@ -1600,6 +1647,7 @@ def status_words(kind):
         "nologin": "no CLI sign-in",
         "trust": "trust prompt blocked",
         "parser": "parser mismatch",
+        "rate-limited": "usage throttled",
         "failed": "refresh failed",
         "none": "no reading yet",
     }.get(kind, "unknown")
@@ -1612,6 +1660,7 @@ def status_phrase(kind):
         "nologin": "no Claude Code sign-in for its reader profile",
         "trust": "a trust prompt blocked the reader",
         "parser": "the usage panel labels moved, the parser needs an update",
+        "rate-limited": "Claude temporarily limited usage checks",
         "failed": "the last refresh failed",
     }.get(kind, "")
 
@@ -1648,11 +1697,55 @@ def freshness(role, now=None, cfg=None):
     return "fresh" if age < interval_minutes(cfg) * 60 else "stale"
 
 
+def _claude_retry_clock(message, written, now):
+    """Read the local retry clock in Claude's own usage error.
+
+    Anchor the clock to the original report, even after midnight. Never
+    convert malformed or old messages into another day of waiting.
+    """
+    from datetime import datetime, timedelta
+
+    try:
+        # The client supplies only a clock. Beyond half a day the date is
+        # ambiguous, so retain the ordinary refresh interval.
+        if not 0 <= now - written < 12 * 3600:
+            return None
+        if status_kind(message=message) != "rate-limited":
+            return None
+        match = re.search(r"\brate limited until (1[0-2]|0?[1-9]):([0-5][0-9])\s*([ap]m)\b",
+                          message, re.I)
+        if not match:
+            return None
+        hour = int(match[1]) % 12 + (12 if match[3].lower() == "pm" else 0)
+        start = datetime.fromtimestamp(written)
+        clock = start.replace(hour=hour, minute=int(match[2]), second=0, microsecond=0)
+        if clock < start:
+            clock += timedelta(days=1)
+        retry = int(clock.timestamp())
+        if now < retry <= written + 12 * 3600:
+            return retry
+    except (OSError, ValueError, OverflowError):
+        pass
+    return None
+
+
+def claude_usage_retry_at(role, now=None):
+    """Return an active retry time, scoped to one account and reading."""
+    if role not in CLAUDE_ROLES and not role.startswith("named-"):
+        return None
+    try:
+        written = os.path.getmtime(status_path(role))
+    except OSError:
+        return None
+    return _claude_retry_clock(status(role), written, time.time() if now is None else now)
+
+
 def recently_read(role, seconds=300, now=None):
     """Whether a reader has tried this role in the last few minutes, whether
     it got a figure or a failure. The runner asks before forcing another read:
     fifty jobs a day each forcing one got an account's usage endpoint rate
-    limited, and a failure retried at once only fails again."""
+    limited, and a failure retried at once only fails again. A zero interval
+    skips normal spacing but still respects Claude's explicit retry time."""
     now = time.time() if now is None else now
     latest = 0.0
     for path in (usage_path(role), status_path(role)):
@@ -1660,7 +1753,7 @@ def recently_read(role, seconds=300, now=None):
             latest = max(latest, os.path.getmtime(path))
         except OSError:
             pass
-    return now - latest < seconds
+    return now - latest < seconds or claude_usage_retry_at(role, now=now) is not None
 
 
 def _window_reset(usage, key, read_at):

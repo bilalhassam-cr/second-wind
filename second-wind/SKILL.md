@@ -116,6 +116,8 @@ message. A workspace path alone does not give a remote bot access to files.
   `run muse --review --prompt-file PATH --detach` waits for a visible prompt.
   Collect with `muse check --wait 30`. Only the user may allow or deny an
   approval in Muse. `muse draft --prompt-file PATH` prepares local text.
+  If the user wants to see the side chat, `muse link` verifies the original
+  message and prints a private link. Keep it out of shared logs and reports.
 * **Grok Bot**. Use `grokbot doctor --bot NAME`. A verified key alone does
   not prove a working conversation route. HTTP 404 means stop automatic use.
   On macOS, `grokbot doctor --desktop --bot NAME` checks the visible name,

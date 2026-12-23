@@ -143,6 +143,23 @@ class HealthTests(unittest.TestCase):
         item = self.by_who("Codex")[0]
         self.assertEqual((item["level"], item["code"]), ("note", "rate-limited"))
 
+    def test_claude_throttling_never_offers_to_sign_in_again(self):
+        self.status("primary", "FAILED: Claude could not get fresh figures for this "
+                    "account (rate limited until 4:56pm).")
+        item = self.by_who("Work Claude")[0]
+        self.assertEqual((item["level"], item["code"]), ("note", "rate-limited"))
+        self.assertNotIn("buttons", item)
+
+    def test_truncated_utf8_in_failure_log_cannot_hide_another_profiles_login(self):
+        self.failures("primary", 2)
+        with (self.home / "log" / "refresh-failures.log").open("ab") as handle:
+            handle.write(b"2026-01-23T00:00:00Z cursor FAILED: truncated \xe2\x80\n")
+            handle.write(b"\xff primary FAILED: bad timestamp\n")
+        self.status("primary", "LOGIN EXPIRED: sign in again")
+        self.assertEqual(health.failure_streak("primary", 0)[0], 2)
+        self.assertEqual(health.failure_streak("cursor", 0)[0], 1)
+        self.assertEqual(self.by_who("Work Claude")[0]["code"], "login")
+
     def test_a_spent_account_is_a_note_with_its_nearest_reset(self):
         self.reading("codex", five_hour_pct=100, seven_day_pct=70,
                      five_hour_resets="13:13", seven_day_resets="00:39 on 12 Nov")

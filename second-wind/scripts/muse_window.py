@@ -325,7 +325,7 @@ class Screen:
         self.composer = self.send = self.new_side_chat = self.main_chat = None
         self.draft = self.chat = ""
         self.side_marker = False
-        self.route = ""
+        self.route = self.thread_url = ""
         self.busy = self.approval = False
         self.side_chats, self.messages, self.names = [], [], set()
         self.retry_tags = set()
@@ -416,7 +416,8 @@ def read_screen(root):
         screen.reason = "more than one page is open in Muse"
         return screen
     # Muse 20 exposes the current chat in the app's accessibility tree.
-    # Keep only the type. A blank composer alone also occurs on Main chat.
+    # A blank composer alone also occurs on Main chat. Only retain a
+    # canonical thread link in memory, never a query, fragment or redirect.
     page = pages[0].url.split("?", 1)[0].split("#", 1)[0].rstrip("/")
     if page == "https://muse.ai":
         screen.route = "main"
@@ -424,6 +425,8 @@ def read_screen(root):
         screen.route = "new"
     elif page.startswith("https://muse.ai/thread/"):
         screen.route = "thread"
+        if re.fullmatch(r"https://muse\.ai/thread/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", page):
+            screen.thread_url = page
     elif page.startswith(("http://", "https://")):
         screen.reason = "Muse is not showing a recognised chat page."
         return screen
@@ -576,7 +579,7 @@ class Window:
             raise MuseError("no " + label + " control on the screen")
         self.backend.press(node)
 
-    def show(self, name):
+    def show(self, name, *, allow_busy=True):
         """Open the side chat called name; an empty name is the main chat.
 
         The main chat opens on a press. A side chat's row does not: it opens
@@ -586,7 +589,7 @@ class Window:
         is empty.
         """
         screen = self.screen()
-        self.safe_to_act(screen, allow_busy=True)
+        self.safe_to_act(screen, allow_busy=allow_busy)
         if not name:
             self.press(screen.main_chat, "Main chat")
             return
@@ -597,7 +600,7 @@ class Window:
         self.sleep(0.5)
         screen = self.screen()
         row = screen.row(name) if screen.ok else None
-        self.safe_to_act(screen, allow_busy=True)
+        self.safe_to_act(screen, allow_busy=allow_busy)
         if row is None or not self.backend.has_focus(row):
             raise MuseError("the side chat could not be selected in Muse's list")
         self.backend.press_return()
@@ -729,9 +732,11 @@ class Window:
         # Save it before the next read or a detached return can lose it.
         return replies_after(screen.messages, tag) or []
 
-    def open_job(self, title, tag, main=True):
+    def open_job(self, title, tag, main=True, *, allow_busy=True):
         """Show the chat that holds the tagged message."""
         screen = self.ready(MuseError)
+        if not allow_busy:
+            self.safe_to_act(screen)
         self.tag = tag
         if replies_after(screen.messages, tag) is not None:
             self.origin = None
@@ -745,9 +750,30 @@ class Window:
         self.origin = screen.chat or (None if screen.side_marker else "")
         if title and screen.row(title) is None:
             raise MuseError("the side chat is missing or ambiguous. Open the chat with the original ID, then check again")
-        self.show(title)
+        self.show(title, allow_busy=allow_busy)
         self.wait(lambda s: replies_after(s.messages, tag) is not None, 15,
                   "the chat for the last job did not open; open it in Muse, then check again")
+
+    def job_link(self, title, tag):
+        """Return the app's own link only while it shows the tagged user turn.
+
+        A chat title can change or be reused. Navigation can also update
+        the address before the message list has finished redrawing.
+        """
+        self.open_job(title, tag, main=False, allow_busy=False)
+
+        def verified_url():
+            screen = self.screen()
+            self.safe_to_act(screen)
+            if not screen.thread_url or replies_after(screen.messages, tag) is None:
+                raise MuseError("Cannot verify a link. Show the original tagged side chat in Muse and try again.")
+            return screen.thread_url
+
+        link = verified_url()
+        self.sleep(0.35)
+        if link != verified_url():
+            raise MuseError("The Muse conversation changed. Check the side chat and try again.")
+        return link
 
     def collect(self, tag, seen, deadline, checkpoint=lambda texts: None, patience=45,
                 last_digest=None, minimum=0):
@@ -813,18 +839,19 @@ class Window:
                 return fresh, "waiting"
             self.sleep(min(2, deadline - now))
 
-    def restore(self):
+    def restore(self, *, allow_busy=True):
         """Put the window back on the chat it was showing, unless someone is
         using it by now."""
         if self.origin is None or self.leave_open or self.backend.in_use():
             return
         screen = self.screen()
-        if not screen.ok or screen.approval or screen.draft or screen.chat == self.origin:
+        if (not screen.ok or screen.approval or screen.draft or screen.chat == self.origin
+                or (not allow_busy and screen.busy)):
             return
         if self.tag and replies_after(screen.messages, self.tag) is None:
             return
         if not self.origin or screen.row(self.origin) is not None:
-            self.show(self.origin)
+            self.show(self.origin, allow_busy=allow_busy)
 
 
 class Mac:

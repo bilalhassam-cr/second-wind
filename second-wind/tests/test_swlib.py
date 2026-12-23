@@ -256,6 +256,81 @@ class Status(Base):
         self.write_status("primary", "LOGIN EXPIRED: sign in again", when=NOW)
         self.assertEqual(swlib.status_kind("primary"), "login")
 
+    def test_usage_throttle_defers_only_this_profiles_automatic_reading(self):
+        stamp = int(time.mktime((2026, 11, 9, 20, 0, 2, 0, 0, -1)))
+        notice = ("FAILED: Claude could not get fresh figures for this account "
+                  "(rate limited until 9:01pm), so it showed the ones from 10m ago.")
+        self.write_status("secondary", notice, when=stamp)
+        self.assertEqual(swlib.status_kind("secondary"), "rate-limited")
+        self.assertEqual(swlib.status_words("rate-limited"), "usage throttled")
+        retry = stamp + 3658
+        self.assertEqual(swlib.claude_usage_retry_at("secondary", stamp + 900), retry)
+        self.assertTrue(swlib.recently_read("secondary", now=retry - 1))
+        self.assertFalse(swlib.recently_read("primary", now=stamp + 900))
+        self.assertFalse(swlib.recently_read("secondary", now=retry))
+        self.assertIsNone(swlib.claude_usage_retry_at("secondary", retry + 86400))
+        self.assertNotIn("sign in", swlib.usage_summary("secondary", now=stamp + 900))
+
+    def test_usage_retry_clock_handles_midnight_noon_and_named_accounts(self):
+        for start, clock in ((23, "12:04 AM"), (11, "12:04pm")):
+            stamp = time.mktime((2026, 11, 9, start, 50, 0, 0, 0, -1))
+            self.write_status("named-other", "FAILED: Claude could not load this account's usage "
+                              "from its server (Usage endpoint is rate limited until %s)." % clock,
+                              when=stamp)
+            self.assertEqual(swlib.claude_usage_retry_at("named-other", stamp + 400), stamp + 840)
+
+    def test_usage_retry_rejects_bad_clocks_and_unrelated_errors(self):
+        stamp = time.mktime((2026, 11, 9, 13, 5, 0, 0, 0, -1))
+        for clock in ("11:90pm", "0:01am", "1:04pm", "tomorrow", "9:01", "15:01pm"):
+            self.write_status("primary", "FAILED: Claude could not get fresh figures for this "
+                              "account (rate limited until %s)" % clock, when=stamp)
+            self.assertIsNone(swlib.claude_usage_retry_at("primary", stamp + 600))
+        self.write_status("primary", "LOGIN EXPIRED: rate limited until 2:05pm", when=stamp)
+        self.assertIsNone(swlib.claude_usage_retry_at("primary", stamp + 600))
+
+    def test_newer_interactive_usage_supersedes_a_throttle(self):
+        self.write_usage("primary")
+        clock = time.strftime("%I:%M%p", time.localtime(NOW + 1800))
+        self.write_status("primary", "FAILED: Claude could not get fresh figures for this "
+                          "account (rate limited until %s)" % clock, when=NOW - 600)
+        self.assertIsNone(swlib.claude_usage_retry_at("primary", NOW + 600))
+        self.assertFalse(swlib.recently_read("primary", now=NOW + 600))
+
+    def test_incomplete_panel_retains_this_roles_original_deadline_only(self):
+        start = int(time.mktime((2026, 11, 9, 23, 30, 0, 0, 0, -1)))
+        log = os.path.join(self.home, "log", "refresh-failures.log")
+        os.makedirs(os.path.dirname(log), exist_ok=True)
+        generic = "FAILED: Claude could not get fresh figures for this account."
+        notice = generic[:-1] + " (rate limited until 12:10am)."
+        def entry(when, role, message):
+            return "%s %s %s\n" % (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(when)), role, message)
+        with open(log, "w") as handle:
+            handle.write("x" * 33500 + "\n")
+            handle.write(entry(start, "secondary", notice))
+            handle.write(entry(start + 100, "primary", notice.replace("12:10am", "12:40am")))
+            handle.write(entry(start + 900, "secondary", generic))
+        self.write_status("secondary", generic, when=start + 900)
+        self.assertEqual(swlib.claude_usage_retry_at("secondary", start + 1500), start + 2400)
+        self.assertIsNone(swlib.claude_usage_retry_at("secondary", start + 2400))
+        # Never change the saved attempt or carry a wait across a new reading.
+        self.assertEqual(read_text(swlib.status_path("secondary")).strip(), generic)
+        self.write_usage("secondary", age_seconds=NOW - (start + 500))
+        self.assertIsNone(swlib.claude_usage_retry_at("secondary", start + 1500))
+
+    def test_log_recovery_stops_at_a_different_failure_and_never_hides_a_login(self):
+        start = int(time.mktime((2026, 11, 9, 18, 15, 0, 0, 0, -1)))
+        log = os.path.join(self.home, "log", "refresh-failures.log")
+        os.makedirs(os.path.dirname(log), exist_ok=True)
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(start))
+        stale = "FAILED: Claude could not get fresh figures for this account"
+        with open(log, "w") as handle:
+            handle.write(stamp + " primary " + stale + " (rate limited until 7:00pm)\n")
+            handle.write(stamp + " primary LOGIN EXPIRED: sign in again\n")
+        self.write_status("primary", stale + ".", when=start + 600)
+        self.assertIsNone(swlib.claude_usage_retry_at("primary", start + 950))
+        self.write_status("primary", "LOGIN EXPIRED: sign in again", when=start + 600)
+        self.assertEqual(swlib.status_kind("primary"), "login")
+
     def test_every_kind_is_recognised(self):
         pairs = {
             "OK": "ok",

@@ -61,6 +61,8 @@ its own skills directory. Claude Code normally uses `~/.claude/skills`.
 `./install.sh` offers a choice in an interactive terminal. Use `--dry-run` to
 preview it, `--link` to follow the checkout, or `--copy` to replace a link
 with a copy. See [custom locations and profiles](second-wind/references/getting-started.md).
+If a second sign-in receives tasks but its own menu lacks the skill,
+[share the installed skill with that profile](second-wind/references/getting-started.md#start-from-a-second-sign-in).
 
 ## Already using Second Wind?
 
@@ -164,6 +166,10 @@ After setup, `./wind muse test` previews a connection check offline.
 To verify a real reply, `./wind muse test --send` uses a new side chat
 and a unique ID. This uses Muse allowance. For a late reply, run
 `./wind muse check` instead of sending another test.
+
+To find the conversation in your browser, run `./wind muse link`. It prints
+the private link after checking the assistant and the original message
+in the Mac app. Open it in the same Muse account. Nothing is sent.
 
 `--detach` returns a receipt when the message appears. `./wind muse check`
 collects the reply. A retry notice requires inspection. For a manual

@@ -20,6 +20,10 @@ starting any client. Check `history 7` for recent outcomes. Use `health` to
 check wiring as well. Use `health --tidy` only when you intend to remove
 surplus backups.
 
+* **Claude usage throttled**. Check the sign-in with `./wind status ACCOUNT`.
+  A usage limit on the reader can leave a working account with old figures.
+  When Claude gives a retry time, `./wind usage ACCOUNT` shows it in local time.
+  Scheduled and post-task reads wait. A manual `--refresh` can still try earlier.
 * **No accounts**. See [first setup](getting-started.md). An older
   configuration may need `upgrade-config --dry-run`. Keep a working version 4.
 * **Missing skill or stale copy**. Run `./install.sh --dry-run` with the

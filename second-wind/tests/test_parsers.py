@@ -1597,6 +1597,15 @@ class UnreachableIsReported(unittest.TestCase):
                 self.assertNotIn("onboarding", line)
                 self.assertFalse(os.path.exists(self.out))
 
+    def test_claude_wrapped_rate_limit_keeps_only_the_retry_clock(self):
+        code, line = self.run_main(claude, "stale", "Showing last-known usage as of 35m ago "
+                                   "(rate limited\nuntil 9:01 pm)\nother text")
+        self.assertEqual(code, 1)
+        self.assertIn("rate limited until 9:01pm", line)
+        self.assertNotIn("other text", line)
+        self.assertEqual(claude.last_known("last-known usage as of 4m\n(login required)"), "")
+        self.assertFalse(os.path.exists(self.out))
+
     def test_claude_last_known_figures_leave_the_reading_on_file(self):
         reading = {"role": "secondary", "five_hour_pct": 10,
                    "seven_day_pct": 26, "cached_at": 1}
