@@ -163,6 +163,9 @@ collects the reply. For a manual handoff use `./wind muse draft --prompt-file ta
 **Grok Bot** is separate from the Grok CLI. Start with the app's draft link.
 `./wind grokbot draft --primary --prompt-file task.txt` prepares a review for
 you to inspect and send. The link contains the prompt. Keep it private.
+On a Mac, `./wind grokbot doctor --desktop --bot "Assistant"` checks the
+visible chat's name, draft and usage notice. Replace Assistant with the exact
+bot name. This check leaves the message log alone and needs no API key.
 The older conversation API is **experimental** and can return HTTP 404 even
 when the key is valid. `./wind grokbot doctor` checks a saved route without
 sending a message. Automatic replies and the reverse bridge depend on that route.

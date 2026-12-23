@@ -888,7 +888,13 @@ class Mac:
         # -g: opened behind whatever the person is doing.
         subprocess.run(["open", "-g", "-b", self.bundle], capture_output=True, timeout=20, check=False)
 
-    def tree(self):
+    def enable_electron_tree(self):
+        """Ask this running Electron app to expose its tree. Grants no OS permissions."""
+        enabled = ctypes.c_void_p.in_dll(self.cf, "kCFBooleanTrue")
+        return self.ax.AXUIElementSetAttributeValue(
+            self.app, self._name("AXManualAccessibility"), enabled) == 0
+
+    def tree(self, *, skip_contents=()):
         if self.app is None:
             self.prepare()
         self._release()
@@ -916,7 +922,7 @@ class Mac:
             node = Node(role, self._text(sub), self._text(desc), self._text(title), self._text(value),
                         self._text(url) if role == "AXLink" else "",
                         self._span(frame) if role in ("AXStaticText", "AXLink") else "", element)
-            if role == "AXMenuBar":
+            if role == "AXMenuBar" or node.sub in skip_contents:
                 return node
             if array and self.cf.CFGetTypeID(array) == self.cf.CFArrayGetTypeID():
                 for index in range(self.cf.CFArrayGetCount(array)):

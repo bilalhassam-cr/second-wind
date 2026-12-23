@@ -1763,6 +1763,13 @@ def check_grokbot(args):
 
 
 def command_grokbot(args):
+    if args.desktop:
+        if args.action != "doctor":
+            raise WindError("--desktop is only for grokbot doctor")
+        if not args.account and args.bot:
+            # A visible chat name is enough for a local check. No API key
+            # or legacy account is needed to inspect a manual handoff.
+            return _sibling("grokbot_window").doctor(args.bot)
     if args.action == "draft":
         return grokbot_draft(args)
     if args.action == "setup":
@@ -1820,6 +1827,8 @@ def command_grokbot(args):
         return 0
     bot = grokbot_name(profile, args.bot)
     if args.action == "doctor":
+        if args.desktop:
+            return _sibling("grokbot_window").doctor(bot)
         status = grokbot_readiness(profile, bot)
         print(status["subscriptionType"] + ". No message sent.")
         return 0
@@ -2053,6 +2062,8 @@ Use 'second-wind COMMAND --help' for options. A dry run sends nothing.""")
     grokbot.add_argument("--bot-id", help="draft only, the ID at the end of the app's Share link")
     grokbot.add_argument("--primary", action="store_true", help="draft only, select the app's primary bot")
     grokbot.add_argument("--open", action="store_true", help="open the draft on macOS without sending")
+    grokbot.add_argument("--desktop", action="store_true",
+                         help="doctor only, check the visible Mac chat without reading messages or using the API")
     grokbot.add_argument("--bot")
     grokbot.add_argument("--last", type=int, default=10)
     grokbot.add_argument("--wait", type=float, default=30)

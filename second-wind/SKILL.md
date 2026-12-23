@@ -112,6 +112,9 @@ message. A workspace path alone does not give a remote bot access to files.
   approval in Muse. `muse draft --prompt-file PATH` prepares local text.
 * **Grok Bot**. Use `grokbot doctor --bot NAME`. A verified key alone does
   not prove a working conversation route. HTTP 404 means stop automatic use.
+  On macOS, `grokbot doctor --desktop --bot NAME` checks the visible name,
+  composer and usage notice independently. Respect drafts and limits.
+  `VISIBLE` alone cannot prove the owner or authorise a send.
   `grokbot draft --primary --prompt-file PATH` or `--bot-id ID` prepares an
   unsent app link. Treat the URL as private. Use `--open` only for a requested
   app handoff. Legacy API access uses a dedicated key source. Ask for exact

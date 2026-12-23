@@ -91,6 +91,25 @@ the Muse window at a time.
 
 ## Grok Bot
 
+### Inspect the visible Mac chat
+
+Open the intended chat in Grok Bot. Use the exact name on its heading.
+The calling app needs macOS Accessibility permission. This check does
+not open the app, select another conversation or read message history.
+
+```sh
+"$SW" grokbot doctor --desktop --bot "Assistant"
+```
+
+With a configured default bot, omit `--bot` to check that name. The
+explicit name also works without legacy setup. `VISIBLE` means the bot
+name matched and the message box was empty. Check the account yourself
+before sending a draft. `LIMIT` reports the app's weekly cap and, where
+recognised, its local reset time. Wait for the reset and check again.
+`BLOCKED` leaves any existing draft or approval untouched. All three
+results concern the desktop app alone. The API and CLI have separate
+checks. See [Electron accessibility](https://www.electronjs.org/docs/latest/tutorial/accessibility).
+
 ### Recommended manual handoff
 
 The [official app link](https://docs.grok.com/grok-bot/deep-links) fills in a

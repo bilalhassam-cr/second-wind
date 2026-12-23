@@ -1,0 +1,101 @@
+"""Read-only preflight for a manual Grok Bot handoff on macOS.
+
+The app exposes the current chat, its composer and alerts as separate
+Accessibility regions. A visible bot name cannot identify its human owner
+or prove the legacy API works. Never navigate, type or press a control here.
+"""
+
+from __future__ import annotations
+
+import re
+import time
+
+from muse_window import DIALOGS, Mac, MuseError
+
+
+BUNDLE = "com.anysphere.sand"
+RESET = re.compile(
+    r"^Resets ((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), "
+    r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) "
+    r"(?:[1-9]|[12][0-9]|3[01]) at (?:[1-9]|1[0-2]):[0-5][0-9] [AP]M)\."
+)
+
+
+def _only(nodes):
+    return nodes[0] if len(nodes) == 1 else None
+
+
+def inspect_chat(root, expected):
+    """Name only fixed UI states and a strictly parsed reset time."""
+    closed = ("BLOCKED", "Show one Grok Bot chat, close menus and dialogs, then check again.")
+    nodes = list(root.walk())
+    if any(n.role in ("AXSheet", "AXMenu", "AXMenuItem") or n.sub in DIALOGS for n in nodes):
+        return closed
+    web = _only([n for n in nodes if n.role == "AXWebArea"])
+    if not web or web.label != "Grok Bot":
+        return closed
+    main = _only([n for n in web.walk() if n.sub == "AXLandmarkMain"])
+    if not main:
+        return closed
+    header = _only([n for n in main.children if n.sub == "AXSectionHeader"])
+    if not header:
+        return closed
+    heading = _only([n for n in header.walk() if n.role == "AXHeading"])
+    if not heading or not expected or heading.label != expected or main.label != expected:
+        return "BLOCKED", "The selected chat did not match the requested bot. Open it in Grok Bot."
+    button = _only([n for n in heading.walk() if n.role == "AXButton"
+                    and n.label == "View conversation details"])
+    if not button or [n.value for n in button.walk() if n.role == "AXStaticText"] != [expected]:
+        return closed
+    if not _only([n for n in main.walk() if n.sub == "AXApplicationLog"]):
+        return closed
+    form = _only([n for n in main.walk() if n.sub == "AXLandmarkForm"])
+    if not form:
+        return closed
+    box = _only([n for n in main.walk() if n.role == "AXTextArea"])
+    if not box or box not in form.walk() or box.label != "Prompt" or not any(
+            n.role == "AXPopUpButton" and n.label == "Composer actions" for n in form.walk()):
+        return closed
+    # Only an alert beside the composer counts. Ignore the transcript,
+    # sidebar, draft, bot description and any text quoted in the chat.
+    group = _only([n for n in main.children if form in n.walk()])
+    if not group:
+        return closed
+    alerts = [n for n in group.children if n.sub in ("AXApplicationStatus", "AXApplicationAlert")]
+    draft = box.value not in ("", "\n")
+    for alert in alerts:
+        if alert.label == "Weekly usage limit reached":
+            message = "Grok Bot weekly usage limit reached."
+            dates = {m[1] for n in alert.children if n.role == "AXStaticText"
+                     for m in [RESET.match(n.value)] if m}
+            if len(dates) == 1:
+                message += " Resets " + dates.pop() + " (app time)."
+            return "LIMIT", message + (" Draft protected." if draft else "")
+    if draft:
+        return "BLOCKED", "The bot name matched. Draft protected. Finish it in Grok Bot first."
+    if (alerts or any(n.role == "AXButton" and n.label in ("Allow", "Approve", "Deny", "Stop", "Cancel")
+                      for n in main.walk()) or not any(
+            n.role == "AXButton" and n.label == "Start voice chat" for n in form.walk())):
+        return "BLOCKED", "Check the notice or active task beside the Grok Bot message box."
+    return "VISIBLE", "Bot name matched. Empty composer. Check the account before a manual handoff."
+
+
+def doctor(expected):
+    backend = Mac(BUNDLE)
+    try:
+        backend.prepare(launch=False)
+        # Electron's documented accessibility switch is local to this app.
+        # It cannot grant the macOS permission for the calling process.
+        if not backend.enable_electron_tree():
+            print("BLOCKED  Grok Bot did not expose its accessibility controls.")
+            return 3
+        root = backend.tree(skip_contents=("AXApplicationLog",))
+        if not any(n.role == "AXWebArea" for n in root.walk()):
+            time.sleep(0.4)
+            root = backend.tree(skip_contents=("AXApplicationLog",))
+        state, detail = inspect_chat(root, expected)
+    except MuseError as exc:
+        print("BLOCKED  " + str(exc).replace("Muse", "Grok Bot"))
+        return 3
+    print(state + "  " + detail + " Desktop only. No message sent.")
+    return 0 if state == "VISIBLE" else 3
