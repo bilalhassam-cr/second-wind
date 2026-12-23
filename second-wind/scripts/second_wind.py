@@ -47,6 +47,14 @@ class WindError(RuntimeError):
     pass
 
 
+class DeliveryBlocked(WindError):
+    """A verified destination can still be unsafe or unavailable to send to."""
+
+    def __init__(self, reason, identity):
+        super().__init__(reason)
+        self.identity = identity
+
+
 @contextlib.contextmanager
 def conversation_lock(key: str, label: str):
     """Serialise a desktop window or a bot cursor, including the pre-send check.
@@ -369,6 +377,9 @@ def other_auth_status(profile: dict[str, Any], kind: str, *, inspect=True, check
             raise WindError("Cursor is configured for API-key authentication but CURSOR_API_KEY is absent")
     if kind == "codex" and not re.search(r"logged in.*ChatGPT", output, re.I):
         raise WindError("Codex must report a ChatGPT sign-in, not API-key authentication")
+    if kind == "grok" and re.search(r"(?im)^\s*(?:you are )?(?:logged in|authenticated|signed in)"
+                                    r"\s+(?:using|with|via)\s+(?:an? )?API[ -]key\b", output):
+        raise WindError("Grok reported an API key. Check the subscription sign-in with grok login.")
     emails = re.findall(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", output)
     actual = emails[0] if emails else ""
     expected = profile.get("expected_email", "")
@@ -376,6 +387,13 @@ def other_auth_status(profile: dict[str, Any], kind: str, *, inspect=True, check
         raise WindError(f"{kind} identity mismatch: expected {expected}, got {actual}")
     if expected and not actual and profile.get("require_identity"):
         raise WindError(f"{kind} did not report an identity. Update the client and check status again.")
+    if kind == "grok" and re.search(r"(?im)^\s*You are logged in with grok\.com\.?\s*$", output):
+        # v1.0.116 explicitly confirms the provider but often omits the
+        # email. This is stronger evidence than a successful model list,
+        # and still cannot satisfy an account pin on its own.
+        return {"email": actual or "email not reported by client", "authMethod": "grok.com",
+                "subscriptionType": "subscription sign-in confirmed", "signed_in": True,
+                "identity_verified": bool(actual and expected), "features": features}
     # These clients do not always disclose their account. Do not invent proof.
     return {"email": actual or "not reported by client", "authMethod": kind,
             "subscriptionType": "authenticated", "identity_verified": bool(actual and expected),
@@ -622,10 +640,16 @@ def account_status(config, name):
         row = {"name": name, "state": "READY" if verified else "AUTH",
                "email": result["email"], "subscription": result.get("subscriptionType") or "unknown",
                "client": result["authMethod"], "identity_verified": verified}
+        if result.get("signed_in") is True:
+            row["signed_in"] = True
         if result.get("spent"):
             reset = result.get("reset")
             row.update(state="LIMIT", error="No remaining Codex allowance" + (f" ({reset})" if reset else ""))
         return row
+    except DeliveryBlocked as exc:
+        return {"name": name, "state": "BLOCKED", "client": exc.identity["authMethod"],
+                "identity_verified": bool(exc.identity.get("identity_verified")),
+                "delivery_ready": False, "error": str(exc)}
     except (WindError, OSError, subprocess.SubprocessError, ValueError) as exc:
         canonical = config.get("aliases", {}).get(name, name)
         kind = config["accounts"].get(canonical, {}).get("kind")
@@ -1415,7 +1439,12 @@ def grokbot_readiness(profile, bot):
         status["subscriptionType"] = "Grok Bot (identity only, chat untested)"
         return status
     state = load_grokbot_state(path)
-    page = client.page(state["session"], state["cursor"], deadline)
+    try:
+        page = client.page(state["session"], state["cursor"], deadline)
+    except WindError as exc:
+        if not status["identity_verified"]:
+            raise
+        raise DeliveryBlocked("Grok Bot identity matched. " + str(exc), status) from None
     seq = str(page.get("latestUpdatedSeq"))
     if (not isinstance(page.get("entries"), list) or not re.fullmatch(r"-1|[0-9]{1,30}", seq) or
             int(seq) < int(state["cursor"])):

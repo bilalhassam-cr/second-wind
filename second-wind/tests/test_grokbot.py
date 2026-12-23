@@ -263,7 +263,16 @@ class GrokBotTests(unittest.TestCase):
         before = state.read_bytes()
         self.calls.clear()
         self.route_failure = 404
-        self.assertEqual(self.cli('status', 'team').returncode, 3)
+        result = self.cli('status', 'team', '--json')
+        self.assertEqual(result.returncode, 3)
+        report = json.loads(result.stdout)
+        self.assertFalse(report['ok'])
+        row, = report['accounts']
+        self.assertEqual(row['state'], 'BLOCKED')
+        self.assertTrue(row['identity_verified'])
+        self.assertFalse(row['delivery_ready'])
+        self.assertIn('404', row['error'])
+        self.assertNotIn('synthetic-secret-marker', result.stdout)
         self.assertIn('404', self.cli('grokbot', 'doctor').stderr)
         self.assertEqual([method for method, *_ in self.calls], ['GET'] * 4)
         self.assertEqual(state.read_bytes(), before)

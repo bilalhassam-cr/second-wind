@@ -323,6 +323,26 @@ else: print('ARGS='+' '.join(sys.argv[1:]))
         bad = self.task('cursor', '--work', '--effort', 'high')
         self.assertEqual(bad.returncode, 2)
 
+    def test_grok_provider_login_and_identity_are_separate(self):
+        self.update('grok', kind='grok', label='Grok')
+        self.fake('grok', "print('You are logged in with grok.com.')\n")
+        result = self.run_cli('status', 'grok', '--json')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        row, = json.loads(result.stdout)['accounts']
+        self.assertEqual((row['state'], row['client']), ('AUTH', 'grok.com'))
+        self.assertTrue(row['signed_in'])
+        self.assertFalse(row['identity_verified'])
+        self.update('grok', kind='grok', label='Grok', expected_email='user@example.com', require_identity=True)
+        self.assertEqual(self.run_cli('status', 'grok').returncode, 3)
+
+    def test_grok_will_not_delegate_on_an_explicit_key_login(self):
+        self.update('grok', kind='grok', label='Grok')
+        self.fake('grok', "print('You are logged in with an API key.')\n")
+        result = self.task('grok', '--review')
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('API key', result.stderr)
+        self.assertEqual(self.run_cli('status', 'grok').returncode, 3)
+
     def test_grok_prompt_is_a_private_file_not_process_argument(self):
         self.update('grok', kind='grok', label='Grok')
         self.fake('grok', '''import sys

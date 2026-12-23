@@ -892,7 +892,27 @@ class RunnerTests(unittest.TestCase):
         self.app.draft = 'private notes'
         code, out, err = self.cli('muse', 'doctor')
         self.assertEqual(code, 3)
+        self.assertIn('assistant matched', out)
+        self.assertIn('Draft protected', out)
         self.assertNotIn('private notes', out + err)
+        self.assertEqual(self.app.actions, [])
+
+    def test_verified_assistant_with_draft_is_not_ready_for_delivery(self):
+        self.app.draft = 'private notes'
+        code, out, err = self.cli('status', 'muse', '--json')
+        self.assertEqual(code, 3)
+        self.assertNotIn('private notes', out + err)
+        result = json.loads(out)
+        row, = result['accounts']
+        self.assertFalse(result['ok'])
+        self.assertEqual(row['state'], 'BLOCKED')
+        self.assertTrue(row['identity_verified'])
+        self.assertFalse(row['delivery_ready'])
+        self.app.assistant = 'Other'
+        code, out, err = self.cli('status', 'muse', '--json')
+        self.assertEqual(code, 3)
+        self.assertFalse(json.loads(out)['accounts'][0].get('identity_verified'))
+        self.assertNotIn('assistant matched', out)
         self.assertEqual(self.app.actions, [])
 
     def test_desktop_lock_rejects_competing_writers_and_collectors(self):

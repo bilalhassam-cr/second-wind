@@ -39,7 +39,16 @@ def inspect_window(profile):
     if not screen.ok:
         # Labels on an unknown page can include filenames and personal text.
         raise muse_window.MuseError("show a single Muse chat and close any dialogs, then check again")
-    window.safe_to_act(screen)
+    try:
+        window.safe_to_act(screen)
+    except muse_window.MuseError as exc:
+        if profile.get("assistant") and profile["assistant"] in screen.names:
+            reason = str(exc)
+            if screen.draft and not screen.approval and not screen.busy:
+                reason = "Draft protected. Finish it or show an empty chat before sending."
+            raise sw.DeliveryBlocked("Muse assistant matched. " + reason,
+                                     dict(status_of(profile), identity_verified=True)) from None
+        raise
     return screen
 
 
@@ -104,6 +113,9 @@ def doctor(args):
             return 3
     try:
         inspect_window(profile)
+    except sw.DeliveryBlocked as exc:
+        print("BLOCKED  " + str(exc))
+        return 3
     except muse_window.MuseError as exc:
         print("BLOCKED  " + str(exc))
         print("For a manual handoff, use muse draft --prompt-file PATH. This sends nothing.")

@@ -36,7 +36,11 @@ SW="$HOME/.second-wind/bin/second-wind"
 
 A name match checks the visible assistant. It cannot verify the human account
 behind the app. The bridge recognises the assistant button in Muse 17 and the
-portrait label in Muse 18. It uses macOS Accessibility and leaves your
+portrait label in Muse 18. With a generic portrait in Muse 18.2 it checks
+the adjacent assistant header. A redraw discards the incomplete snapshot.
+Only the read can repeat. A matched assistant and a protected draft appear
+together in status, and the draft still blocks sending.
+The bridge uses macOS Accessibility and leaves your
 clipboard alone. Changes to the app layout, labels or language can stop it.
 You need a live, unlocked desktop. Avoid interacting with Muse during a handoff.
 
@@ -125,6 +129,8 @@ request for the saved cursor if one exists. A newly configured destination
 reports **identity only, chat untested** because the older name lookup can
 create an empty bot. `check` collects after the saved cursor. It never sends a
 replacement prompt. A failed identity check leaves unread replies intact.
+When the owner matched but the saved conversation could not be read,
+`status --json` reports the identity match alongside the delivery failure.
 
 If you already have access to the legacy route, configure the **exact existing**
 bot names. Store the user API key in a dedicated environment variable or a

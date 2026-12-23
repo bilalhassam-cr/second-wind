@@ -38,7 +38,9 @@ pending deliveries and appropriate next steps.
   rerun the advanced Claude wizard just to connect another sign-in.
 * **Account checks**. Run `status ACCOUNT` for the intended profile. Omit the
   account to check the fleet. `READY` means the configured identity matched
-  the available evidence. `AUTH` means the sign-in is unverified. Say so.
+  the available evidence. `AUTH` means the account identity is unverified.
+  Grok CLI can confirm its subscription sign-in without reporting an email.
+  A matched assistant or key owner can still be blocked for delivery.
   `LIMIT` means Codex reported a spent allowance. Show the reset time if
   present and wait for a new choice before handing work to another account.
   Stop on a mismatch, a blocked destination or any required identity the client
